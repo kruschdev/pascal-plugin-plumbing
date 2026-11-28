@@ -21,7 +21,7 @@ Watch the full two-story Aymeric House finished-to-cutaway walkthrough (Structur
 
 ## Walkthrough Video (Recorded Live in Pascal Editor)
 
-![Live Pascal Editor Walkthrough: One-Click IPC/UPC Auto-Populate across Mechanical Room, Laundry, Bath, and Kitchen, Orthogonal Red/Blue PEX Home-Runs, Orange Hot Recirc, Gold Fuel Gas, Green 3" Vent Stack, Interactive 3D PEX Manifold and 2x6 Wet-Wall Cutaway, Live Fixture Schedule, Cross-Trade Electrical Power Handoff, Bones 16" OC Framing Drill List, Priced BOM Calculator, and Zero-Error IPC/IFGC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.gif)
+![Live Pascal Editor Walkthrough: One-Click IPC/UPC Auto-Populate on the Mid-Century California Ranch Community Home (1,980 sq ft), Orthogonal Red/Blue PEX Home-Runs, Orange Hot Recirc, Gold Fuel Gas, Green 3" Vent Stack, Interactive 3D PEX Manifold and 2x6 Wet-Wall Cutaway, Live Fixture Schedule, Cross-Trade Electrical Power Handoff, Bones 16" OC Framing Drill List, Priced BOM Calculator, and Zero-Error IPC/IFGC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.gif)
 
 **[Watch Full 720p HD Narrated Walkthrough Video Recorded in Pascal Editor (`assets/demo-walkthrough.mp4`)](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.mp4)**
 
