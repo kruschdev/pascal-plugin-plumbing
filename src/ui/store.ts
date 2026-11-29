@@ -94,7 +94,14 @@ export const usePlumbingUi = create<PlumbingUiState>((set) => ({
   setSupplyMaterial: (supplyMaterial) => set({ supplyMaterial }),
   setDwvMaterial: (dwvMaterial) => set({ dwvMaterial }),
   setFoundationType: (foundationType) => set({ foundationType }),
-  setWaterHeaterKind: (waterHeaterKind) => set({ waterHeaterKind }),
+  setWaterHeaterKind: (waterHeaterKind) =>
+    set((s) => ({
+      waterHeaterKind,
+      includeFuelGas:
+        waterHeaterKind === 'water-heater-tank-gas' || waterHeaterKind === 'water-heater-tankless-gas'
+          ? true
+          : s.includeFuelGas,
+    })),
   setIncludeFuelGas: (includeFuelGas) => set({ includeFuelGas }),
   setIncludeDryerVent: (includeDryerVent) => set({ includeDryerVent }),
   setIncludeHotRecirc: (includeHotRecirc) => set({ includeHotRecirc }),

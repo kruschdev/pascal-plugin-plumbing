@@ -151,7 +151,7 @@ export const plumbingAgentTools: PluginAgentTools = {
         fixtureKind: FixtureKind.default('lavatory'),
         position: Vec3,
         rotation: z.number().default(0),
-        roomName: z.string().default('Bathroom'),
+        roomName: z.string().optional(),
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
@@ -228,6 +228,7 @@ export const plumbingAgentTools: PluginAgentTools = {
       runsIn: 'operation',
       input: {
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
+        occupancy: z.enum(['residential', 'commercial']).optional(),
         laborRateUsd: z.number().min(20).max(400).default(115),
         materialMarkupPct: z.number().min(0).max(100).default(0),
         salesTaxPct: z.number().min(0).max(25).default(0),
@@ -242,6 +243,7 @@ export const plumbingAgentTools: PluginAgentTools = {
       runsIn: 'operation',
       input: {
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
+        occupancy: z.enum(['residential', 'commercial']).optional(),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     },

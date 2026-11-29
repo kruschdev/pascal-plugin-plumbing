@@ -43,6 +43,7 @@ import {
   FIXTURE_SPECS,
   type FixtureKind,
   METERS_TO_FEET,
+  METERS_TO_INCHES,
   type OccupancyType,
   PIPE_NOMINAL_INCHES,
   type PipeMaterial,
@@ -381,7 +382,20 @@ export function auditScenePlumbing(
       const servesWaterCloset = Boolean(
         srcNode?.type === 'plumbing:fixture' && srcNode.fixtureKind === 'water-closet',
       )
-      const levelWcCount = wcCountByLevel.get(runLevelKey) ?? 0
+      const levelWcCount = (() => {
+        if (typeof run.waterClosetCount === 'number' && Number.isFinite(run.waterClosetCount)) {
+          return Math.max(0, Math.round(run.waterClosetCount))
+        }
+        let count = wcCountByLevel.get(runLevelKey) ?? 0
+        if (runLevelKey !== '__root__') {
+          for (const [otherLvl, otherWcs] of wcCountByLevel.entries()) {
+            if (otherLvl !== runLevelKey && otherLvl !== '__root__' && getLowerWalledLevelIds(nodes, otherLvl).includes(runLevelKey)) {
+              count += otherWcs
+            }
+          }
+        }
+        return count
+      })()
       if (isMainBuildingDrain && (dfuLoad > 0 || levelWcCount > 0)) {
         const rawSlopeInPerFt =
           typeof run.slopeInPerFt === 'number' && run.slopeInPerFt > 0
@@ -449,7 +463,7 @@ export function auditScenePlumbing(
               kind: 'plumbing:pipe-run',
               system: isLargeDrain ? 'dwv-drain-large' : 'dwv-drain-small',
               pos: runAnchorPos,
-              slopeInPerFt: slopeInfo.minSegmentSlopeInPerFt + 0.02,
+              slopeInPerFt: slopeInfo.minSegmentSlopeInPerFt + 0.01,
             },
             'audit',
           )
@@ -545,7 +559,7 @@ export function auditScenePlumbing(
               {
                 id: run.id,
                 kind: 'dwv-vent',
-                pos: [a[0], segMinY + 0.02, a[2]],
+                pos: [a[0], segMinY + 0.005, a[2]],
                 floodRimM,
               },
               'audit',
@@ -555,7 +569,7 @@ export function auditScenePlumbing(
                 severity: dryVentHeightRule.severity,
                 codeRef: dryVentHeightRule.codeRef,
                 title: dryVentHeightRule.title,
-                detail: `${run.name ?? run.id} runs horizontally at ${(segMinY * 39.37).toFixed(0)}" AFF (minimum ${(minHorizontalVentY * 39.37).toFixed(0)}" AFF).`,
+                detail: `${run.name ?? run.id} runs horizontally at ${(segMinY * METERS_TO_INCHES).toFixed(1)}" AFF (minimum ${(minHorizontalVentY * METERS_TO_INCHES).toFixed(1)}" AFF).`,
                 suggestedFix: dryVentHeightRule.suggestedFix,
                 nodeIds: [run.id, src.id],
               })
@@ -566,55 +580,77 @@ export function auditScenePlumbing(
       }
     }
 
-    // Domestic water supply velocity check
-    if (
-      (system === 'cold-water' || system === 'hot-water') &&
-      (material === 'pex-a' ||
+    // Domestic water supply material & velocity checks
+    if (system === 'cold-water' || system === 'hot-water' || system === 'hot-recirc') {
+      if (material === 'pvc-dwv' || material === 'abs-dwv' || material === 'cast-iron') {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 605.4',
+          title: `Non-potable DWV pipe material (${material.toUpperCase()}) used for domestic water`,
+          detail: `${run.name ?? run.id} uses ${material} for pressurized ${system} distribution.`,
+          suggestedFix: 'Switch domestic water piping to PEX-A, PEX-B, Type L/M copper, or CPVC per IPC 605.4.',
+          nodeIds: [run.id],
+        })
+      } else if (
+        material === 'pex-a' ||
         material === 'pex-b' ||
         material === 'copper-l' ||
         material === 'copper-m' ||
-        material === 'cpvc')
-    ) {
-      const wsfu = typeof run.wsfuLoad === 'number' ? run.wsfuLoad : 0
-      if (wsfu > 0) {
-        const gpm = wsfuToGpm(wsfu, flushType)
-        const hyd = calculateSupplyHydraulics({
-          gpm,
-          size,
-          material,
-          isHot: system === 'hot-water',
-          lengthFt: Math.max(10, lengthFt),
-        })
-        if (!hyd.velocityOk) {
-          push({
-            severity: 'warning',
-            codeRef: hyd.codeRef,
-            title: `Water supply velocity (${hyd.velocityFps} ft/s) exceeds ${hyd.maxVelocityFps} ft/s limit`,
-            detail: `${run.name ?? run.id} (${size} ${material.toUpperCase()} carrying ${wsfu} WSFU / ${hyd.gpm} GPM) risks erosion-corrosion and water hammer.`,
-            suggestedFix: 'Upsize supply pipe one nominal trade size to keep velocity within code limits.',
-            nodeIds: [run.id],
+        material === 'cpvc'
+      ) {
+        const wsfu = typeof run.wsfuLoad === 'number' ? run.wsfuLoad : 0
+        if (wsfu > 0) {
+          // Hot-water and hot-recirc lines never serve flushometer water closets/urinals
+          const runFlushType = system === 'cold-water' ? flushType : 'flush-tank'
+          const gpm = wsfuToGpm(wsfu, runFlushType)
+          const hyd = calculateSupplyHydraulics({
+            gpm,
+            size,
+            material,
+            isHot: system === 'hot-water' || system === 'hot-recirc',
+            lengthFt: Math.max(10, lengthFt),
           })
+          if (!hyd.velocityOk) {
+            push({
+              severity: 'warning',
+              codeRef: hyd.codeRef,
+              title: `Water supply velocity (${hyd.velocityFps} ft/s) exceeds ${hyd.maxVelocityFps} ft/s limit`,
+              detail: `${run.name ?? run.id} (${size} ${material.toUpperCase()} carrying ${wsfu} WSFU / ${hyd.gpm} GPM) risks erosion-corrosion and water hammer.`,
+              suggestedFix: 'Upsize supply pipe one nominal trade size to keep velocity within code limits.',
+              nodeIds: [run.id],
+            })
+          }
         }
       }
     }
 
-    // Fuel Gas (IFGC 402.4 / 408.4 / 409.5 — single-source declarative max length & unified sizing floor)
+    // Fuel Gas (IFGC 402.4 / 403 / 408.4 / 409.5 — single-source declarative max length & unified sizing floor)
     if (system === 'fuel-gas') {
+      if (material !== 'black-iron' && material !== 'csst' && material !== 'copper-l') {
+        push({
+          severity: 'error',
+          codeRef: 'IFGC 403',
+          title: `Unapproved material (${material.toUpperCase()}) for indoor fuel gas piping`,
+          detail: `${run.name ?? run.id} uses ${material} instead of Schedule 40 black iron or listed CSST.`,
+          suggestedFix: 'Switch indoor fuel-gas piping to Schedule 40 black-iron or listed CSST per IFGC 403.',
+          nodeIds: [run.id],
+        })
+      }
       const btuh = typeof run.gasBtuh === 'number' ? run.gasBtuh : 0
+      const gasMat = material === 'csst' ? 'csst' : 'black-iron'
+      const runLenFt = Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthAuditFt, lengthFt)
+      const gasLenEval = evaluatePlacementCandidate(
+        [fuelGasMaxLenRule],
+        {
+          id: run.id,
+          kind: 'plumbing:pipe-run',
+          system: 'fuel-gas',
+          pos: runAnchorPos,
+          effectiveLengthFt: runLenFt,
+        },
+        'audit',
+      )
       if (btuh > 0) {
-        const gasMat = material === 'csst' ? 'csst' : 'black-iron'
-        const runLenFt = Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthAuditFt, lengthFt)
-        const gasLenEval = evaluatePlacementCandidate(
-          [fuelGasMaxLenRule],
-          {
-            id: run.id,
-            kind: 'plumbing:pipe-run',
-            system: 'fuel-gas',
-            pos: runAnchorPos,
-            effectiveLengthFt: runLenFt,
-          },
-          'audit',
-        )
         const sizing = sizeFuelGasPipe({
           totalBtuh: btuh,
           longestRunFt: runLenFt,
@@ -642,6 +678,15 @@ export function auditScenePlumbing(
             nodeIds: [run.id],
           })
         }
+      } else if (!gasLenEval.legal) {
+        push({
+          severity: fuelGasMaxLenRule.severity,
+          codeRef: fuelGasMaxLenRule.codeRef,
+          title: `Fuel gas run (${round2(lengthFt)} ft) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft IFGC table limit`,
+          detail: `${run.name ?? run.id} (${round2(lengthFt)} ft ${gasMat}) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft table limit.`,
+          suggestedFix: fuelGasMaxLenRule.suggestedFix,
+          nodeIds: [run.id],
+        })
       }
       if (run.hasSedimentTrap === false) {
         push({
@@ -665,8 +710,18 @@ export function auditScenePlumbing(
       }
     }
 
-    // Dryer Vent (IRC M1502.4 / M1502.4.1 — single-source declarative rules)
+    // Dryer Vent (IRC M1502.4 / M1502.4.1 / M1502.4.2 — single-source declarative rules)
     if (system === 'dryer-vent') {
+      if (nominalIn < 4) {
+        push({
+          severity: 'error',
+          codeRef: 'IRC M1502.4.2',
+          title: `Dryer exhaust duct (${size}) below 4" minimum diameter`,
+          detail: `${run.name ?? run.id} is sized ${size} instead of the required 4" nominal diameter.`,
+          suggestedFix: 'Upsize dryer exhaust duct to 4" nominal smooth rigid metal per IRC M1502.4.2.',
+          nodeIds: [run.id],
+        })
+      }
       const { elbows90, elbows45 } = countPathElbows(path)
       const check = checkDryerVentRun({ lengthFt, elbows90, elbows45 })
       const dryerEval = evaluatePlacementCandidate(
@@ -714,6 +769,15 @@ export function auditScenePlumbing(
     const lowerIds = lvlKey !== '__root__' ? getLowerWalledLevelIds(nodes, lvlKey) : []
     const lowerHasCleanout = lowerIds.some((lid) => dwvStateByLevel.get(lid)?.hasAnyCleanout === true)
     const lowerHasMainVent = lowerIds.some((lid) => dwvStateByLevel.get(lid)?.hasMainVentStack === true)
+    const upperHasMainVent =
+      lvlKey !== '__root__' &&
+      Array.from(dwvStateByLevel.entries()).some(
+        ([otherKey, otherSt]) =>
+          otherKey !== lvlKey &&
+          otherKey !== '__root__' &&
+          otherSt.hasMainVentStack &&
+          getLowerWalledLevelIds(nodes, otherKey).includes(lvlKey),
+      )
     if (st.hasAnyDwvDrain && !st.hasAnyCleanout && !lowerHasCleanout) {
       push({
         severity: 'error',
@@ -724,7 +788,7 @@ export function auditScenePlumbing(
         nodeIds: st.sampleDrainIds,
       })
     }
-    if (st.hasAnyDwvDrain && !st.hasMainVentStack && !lowerHasMainVent) {
+    if (st.hasAnyDwvDrain && !st.hasMainVentStack && !lowerHasMainVent && !upperHasMainVent) {
       push({
         severity: 'warning',
         codeRef: 'IPC 903.1',

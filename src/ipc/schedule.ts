@@ -25,10 +25,12 @@ import {
   FIXTURE_SPECS,
   type FixtureKind,
   METERS_TO_FEET,
+  METERS_TO_INCHES,
   type OccupancyType,
   type PipeMaterial,
   type PipeNominalSize,
   type PlumbingSystem,
+  csvEscape,
   getFixtureDfu,
   getFixtureWsfu,
   round2,
@@ -202,16 +204,44 @@ export function buildElectricalCoordination(
   }
 
   // 2-pass matching with exclusive device claiming:
-  // Pass 1: Explicit `mepSourceNodeId` link (direct or inside metadata) always wins first
-  // Pass 2: Closest unclaimed same-level proximity match (prevents two adjacent fixtures claiming one device)
+  // Pass 1: Explicit `mepSourceNodeId` link (direct or inside metadata) wins first when electrically & level compatible
+  // Pass 2: Priority-ordered (highest poles/amps/dedicated first) closest unclaimed same-level proximity match
   const claimedDeviceIds = new Set<string>()
   const matchedBySourceId = new Map<string, SceneNodeLike>()
+
+  const isCompatibleDevice = (
+    unit: (typeof poweredUnits)[number],
+    d: SceneNodeLike,
+  ): boolean => {
+    // Never match devices across different building levels!
+    if (resolveNodeLevelId(nodes, d) !== unit.nodeLevelId) return false
+    const dPoles = typeof d.poles === 'number' ? d.poles : 1
+    const dAmps = typeof d.breakerAmps === 'number' ? d.breakerAmps : 15
+    if (dPoles < unit.demand.poles || dAmps < unit.demand.breakerAmps) return false
+    if (typeof d.voltage === 'number' && d.voltage > 0 && d.voltage !== unit.demand.voltage) {
+      return false
+    }
+    // When the plumbing load requires a dedicated circuit, require a dedicated/single-load circuit match
+    if (unit.demand.dedicatedCircuit) {
+      const isDedicatedKind = d.deviceKind === 'dedicated-240v' || dPoles >= 2
+      const cktKey =
+        typeof d.circuitNumber === 'number' && d.circuitNumber > 0
+          ? `${String(d.panelId ?? '')}:${d.circuitNumber}`
+          : null
+      const isSingleLoadCircuit = cktKey !== null && (circuitDeviceCounts.get(cktKey) ?? 0) === 1
+      if (!isDedicatedKind && !isSingleLoadCircuit) return false
+    }
+    return true
+  }
 
   for (const unit of poweredUnits) {
     for (const d of elecDevices) {
       if (claimedDeviceIds.has(d.id)) continue
       const meta = d.metadata as { mepSourceNodeId?: string } | undefined
-      if (d.mepSourceNodeId === unit.node.id || meta?.mepSourceNodeId === unit.node.id) {
+      if (
+        (d.mepSourceNodeId === unit.node.id || meta?.mepSourceNodeId === unit.node.id) &&
+        isCompatibleDevice(unit, d)
+      ) {
         matchedBySourceId.set(unit.node.id, d)
         claimedDeviceIds.add(d.id)
         break
@@ -219,32 +249,25 @@ export function buildElectricalCoordination(
     }
   }
 
-  for (const unit of poweredUnits) {
+  const prioritizedUnits = [...poweredUnits].sort(
+    (a, b) =>
+      b.demand.poles - a.demand.poles ||
+      b.demand.breakerAmps - a.demand.breakerAmps ||
+      Number(b.demand.dedicatedCircuit) - Number(a.demand.dedicatedCircuit),
+  )
+
+  for (const unit of prioritizedUnits) {
     if (matchedBySourceId.has(unit.node.id) || !unit.pos) continue
     let bestDevice: SceneNodeLike | undefined
     let bestDist = Infinity
     for (const d of elecDevices) {
       if (claimedDeviceIds.has(d.id)) continue
-      // Never match devices across different building levels!
-      if (resolveNodeLevelId(nodes, d) !== unit.nodeLevelId) continue
+      if (!isCompatibleDevice(unit, d)) continue
 
       const dPos = Array.isArray(d.position) && d.position.length >= 3 ? d.position : null
       if (!dPos) continue
       const dist = Math.hypot(unit.pos[0] - dPos[0], unit.pos[2] - dPos[2])
-      const dPoles = typeof d.poles === 'number' ? d.poles : 1
-      const dAmps = typeof d.breakerAmps === 'number' ? d.breakerAmps : 15
-      if (dist > 1.5 || dPoles < unit.demand.poles || dAmps < unit.demand.breakerAmps) continue
-
-      // When the plumbing load requires a dedicated circuit, require a dedicated/single-load circuit match
-      if (unit.demand.dedicatedCircuit) {
-        const isDedicatedKind = d.deviceKind === 'dedicated-240v' || dPoles >= 2
-        const cktKey =
-          typeof d.circuitNumber === 'number' && d.circuitNumber > 0
-            ? `${String(d.panelId ?? '')}:${d.circuitNumber}`
-            : null
-        const isSingleLoadCircuit = cktKey !== null && (circuitDeviceCounts.get(cktKey) ?? 0) === 1
-        if (!isDedicatedKind && !isSingleLoadCircuit) continue
-      }
+      if (dist > 1.5) continue
       if (dist < bestDist) {
         bestDist = dist
         bestDevice = d
@@ -294,8 +317,8 @@ export function buildPlumbingSchedule(
     supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc'
   } = {},
 ): PlumbingSchedule {
-  const { codeEdition = 'IPC-2021', occupancy = 'residential', supplyMaterial = 'pex-a' } = options
-  const cacheKey = `${codeEdition}|${occupancy}|${supplyMaterial}`
+  const { codeEdition = 'IPC-2021', occupancy = 'residential' } = options
+  const cacheKey = `${codeEdition}|${occupancy}|${options.supplyMaterial ?? '__auto__'}`
   let byKey = scheduleCache.get(nodes)
   if (!byKey) {
     byKey = new Map()
@@ -359,21 +382,28 @@ export function buildPlumbingSchedule(
       drainSize: (n.drainSize as PipeNominalSize | null | undefined) ?? spec.minDrainIn,
       ventSize: (n.ventSize as PipeNominalSize | null | undefined) ?? spec.minVentIn,
       supplySize: (n.supplySize as PipeNominalSize | null | undefined) ?? spec.supplySizeIn,
-      roughInHeightIn: Math.round(spec.roughInHeightM * 39.37),
+      roughInHeightIn: Math.round(spec.roughInHeightM * METERS_TO_INCHES),
     })
   }
 
   // Group pipe runs by (system, material, nominalSize)
   const pipeMap = new Map<string, PipeSystemSummaryRow>()
+  const supplyMatCounts = new Map<'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc', number>()
   let longestGasFt = 0
   let applianceGasBtuh = 0
   let maxPipeGasBtuh = 0
   let hasCsstGas = false
-  let hasBlackIronGas = false
+  let detectedWhFuel: 'gas' | 'electric' | 'hpwh' | 'tankless-gas' | undefined
 
   for (const n of all) {
     if (n.type === 'plumbing:manifold' && n.manifoldKind === 'gas-csst') {
       hasCsstGas = true
+    }
+    if (n.type === 'plumbing:equipment' && typeof n.equipmentKind === 'string' && !detectedWhFuel) {
+      if (n.equipmentKind === 'water-heater-tank-electric') detectedWhFuel = 'electric'
+      else if (n.equipmentKind === 'water-heater-hpwh') detectedWhFuel = 'hpwh'
+      else if (n.equipmentKind === 'water-heater-tankless-gas') detectedWhFuel = 'tankless-gas'
+      else if (n.equipmentKind === 'water-heater-tank-gas') detectedWhFuel = 'gas'
     }
     // Exclude supply-source gas-meter from appliance demand summation so totalGasBtuh is never doubled.
     // Also ingest `hvac:equipment` gas furnaces (zero-coupling cross-trade IFGC gas demand).
@@ -392,10 +422,20 @@ export function buildPlumbingSchedule(
     const path = Array.isArray(n.path) ? (n.path as ReadonlyArray<readonly [number, number, number]>) : []
     const lengthFt = polylineLengthM(path) * METERS_TO_FEET
 
+    if (
+      (system === 'cold-water' || system === 'hot-water') &&
+      (material === 'pex-a' ||
+        material === 'pex-b' ||
+        material === 'copper-l' ||
+        material === 'copper-m' ||
+        material === 'cpvc')
+    ) {
+      supplyMatCounts.set(material, (supplyMatCounts.get(material) ?? 0) + 1)
+    }
+
     if (system === 'fuel-gas') {
       longestGasFt = Math.max(longestGasFt, lengthFt)
       if (material === 'csst') hasCsstGas = true
-      if (material === 'black-iron') hasBlackIronGas = true
       if (typeof n.gasBtuh === 'number' && n.gasBtuh > maxPipeGasBtuh) {
         maxPipeGasBtuh = n.gasBtuh
       }
@@ -405,16 +445,33 @@ export function buildPlumbingSchedule(
     const existing = pipeMap.get(key)
     if (existing) {
       existing.runCount += 1
-      existing.totalLengthFt = round2(existing.totalLengthFt + lengthFt)
+      existing.totalLengthFt += lengthFt
     } else {
       pipeMap.set(key, {
         system,
         material,
         nominalSize,
         runCount: 1,
-        totalLengthFt: round2(lengthFt),
+        totalLengthFt: lengthFt,
       })
     }
+  }
+  for (const row of pipeMap.values()) {
+    row.totalLengthFt = round2(row.totalLengthFt)
+  }
+
+  let effectiveSupplyMaterial: 'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc' =
+    options.supplyMaterial ?? 'pex-a'
+  if (!options.supplyMaterial && supplyMatCounts.size > 0) {
+    let bestMat: 'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc' = 'pex-a'
+    let bestCount = -1
+    for (const [mat, cnt] of supplyMatCounts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt
+        bestMat = mat
+      }
+    }
+    effectiveSupplyMaterial = bestMat
   }
   const totalGasBtuh = Math.max(applianceGasBtuh, maxPipeGasBtuh)
 
@@ -428,30 +485,33 @@ export function buildPlumbingSchedule(
   })
   const ventSizing = sizeVentStack({ totalDfu, isMainStack: true })
   const coldMain = sizeSupplyPipe({
-    wsfu: Math.max(1, totalWsfu),
-    material: supplyMaterial,
+    wsfu: totalWsfu,
+    material: effectiveSupplyMaterial,
     isHot: false,
     minSize: '3/4"',
     flushType,
   })
   const hotMain = sizeSupplyPipe({
-    wsfu: Math.max(1, totalWsfuHot),
-    material: supplyMaterial,
+    wsfu: totalWsfuHot,
+    material: effectiveSupplyMaterial,
     isHot: true,
     minSize: '3/4"',
-    flushType,
+    flushType: 'flush-tank',
   })
 
   const peakDemandGpm = wsfuToGpm(totalWsfu, flushType)
+  const hotPeakDemandGpm = wsfuToGpm(totalWsfuHot, 'flush-tank')
   const bathroomCount = Math.max(1, wcCount)
   const whRec = sizeWaterHeater({
     bathrooms: bathroomCount,
     bedrooms: Math.max(2, bathroomCount + 1),
     occupancy,
-    peakGpm: peakDemandGpm,
+    fuelType: detectedWhFuel ?? 'gas',
+    peakGpm: totalWsfuHot > 0 ? hotPeakDemandGpm : totalWsfu > 0 ? 0 : undefined,
   })
 
-  const detectedGasMaterial: 'black-iron' | 'csst' = hasCsstGas && !hasBlackIronGas ? 'csst' : 'black-iron'
+  // Conservative IFGC sizing: whenever CSST is present in the gas network, size against CSST table capacities
+  const detectedGasMaterial: 'black-iron' | 'csst' = hasCsstGas ? 'csst' : 'black-iron'
   const gasSizing =
     totalGasBtuh > 0
       ? sizeFuelGasPipe({
@@ -490,11 +550,6 @@ export function buildPlumbingSchedule(
   return result
 }
 
-function csvEscape(v: string | number): string {
-  const s = String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
 export function formatPlumbingScheduleCsv(schedule: PlumbingSchedule): string {
   const header = [
     'Fixture',
@@ -503,6 +558,7 @@ export function formatPlumbingScheduleCsv(schedule: PlumbingSchedule): string {
     'DFU',
     'Cold WSFU',
     'Hot WSFU',
+    'Total WSFU',
     'Trap',
     'Drain',
     'Vent',
@@ -517,6 +573,7 @@ export function formatPlumbingScheduleCsv(schedule: PlumbingSchedule): string {
       f.dfu,
       f.wsfuCold,
       f.wsfuHot,
+      f.wsfuTotal,
       f.trapSize ?? '-',
       f.drainSize ?? '-',
       f.ventSize ?? '-',

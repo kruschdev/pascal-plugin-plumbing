@@ -362,8 +362,14 @@ export function sizeWaterHeater(params: {
     recommendedTankGal = 50
   }
 
-  const simultaneousGpm = peakGpm ? Math.min(peakGpm, 11) : Math.max(5.5, effectiveBaths * 2.5 + 1.5)
-  const recommendedTanklessGpm = round2(Math.max(6.5, simultaneousGpm))
+  const simultaneousGpm =
+    peakGpm !== undefined
+      ? occupancy === 'commercial'
+        ? Math.max(0, peakGpm)
+        : Math.min(Math.max(0, peakGpm), 11)
+      : Math.max(5.5, effectiveBaths * 2.5 + 1.5)
+  const recommendedTanklessGpm =
+    peakGpm !== undefined && peakGpm <= 0 ? 0 : round2(Math.max(6.5, simultaneousGpm))
   // BTU/hr = GPM * 500 * deltaT (70°F typical) / 0.90 efficiency
   const recommendedTanklessBtuh = Math.ceil((recommendedTanklessGpm * 500 * 70) / 0.9 / 10000) * 10000
 

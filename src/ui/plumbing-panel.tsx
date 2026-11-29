@@ -96,9 +96,43 @@ function defaultEquipmentPlacementY(kind: EquipmentKind): number {
   }
 }
 
+function findOpenPlacementSlot(
+  record: Readonly<Record<string, SceneNodeLike>>,
+  levelId: string,
+  baseX: number,
+  baseZ: number,
+  stepX: number,
+  stepZ: number,
+): [number, number] {
+  const occupied: Array<[number, number]> = []
+  for (const n of Object.values(record)) {
+    if (
+      (n.type === 'plumbing:equipment' || n.type === 'plumbing:manifold' || n.type === 'plumbing:fixture') &&
+      belongsToLevel(record, n, levelId) &&
+      Array.isArray(n.position) &&
+      n.position.length >= 3 &&
+      Number.isFinite(n.position[0]) &&
+      Number.isFinite(n.position[2])
+    ) {
+      occupied.push([n.position[0] as number, n.position[2] as number])
+    }
+  }
+  for (let slot = 0; slot < 200; slot++) {
+    const ox = Math.round((baseX + (slot % 5) * stepX) * 100) / 100
+    const oz = Math.round((baseZ + Math.floor(slot / 5) * stepZ) * 100) / 100
+    if (!occupied.some(([x, z]) => Math.hypot(x - ox, z - oz) < 0.45)) {
+      return [ox, oz]
+    }
+  }
+  const fallbackSlot = occupied.length
+  return [
+    Math.round((baseX + (fallbackSlot % 5) * stepX) * 100) / 100,
+    Math.round((baseZ + Math.floor(fallbackSlot / 5) * stepZ) * 100) / 100,
+  ]
+}
+
 export default function PlumbingHostPanel() {
   const nodes = useScene((s) => s.nodes)
-  const createNode = useScene((s) => s.createNode)
   const createNodes = useScene((s) => s.createNodes)
   const deleteNodes = useScene((s) => s.deleteNodes)
   const updateNodes = useScene((s) => s.updateNodes)
@@ -129,8 +163,6 @@ export default function PlumbingHostPanel() {
     setIncludeDryerVent,
     includeHotRecirc,
     setIncludeHotRecirc,
-    hiddenSystems,
-    toggleSystemVisibility,
     setActiveTab,
   } = usePlumbingUi()
 
@@ -141,6 +173,39 @@ export default function PlumbingHostPanel() {
 
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
   const levelId = activeLevelOf(nodes, selectedLevelId)
+  const activeLevelName =
+    levelId && typeof record[levelId]?.name === 'string' && record[levelId]?.name
+      ? String(record[levelId]?.name)
+      : levelId ?? 'No Level'
+  const codePrefix = codeEdition.startsWith('UPC') ? 'UPC' : 'IPC'
+
+  const derivedHiddenSystems = useMemo(() => {
+    const counts: Record<PlumbingSystem, { total: number; hidden: number }> = {
+      'cold-water': { total: 0, hidden: 0 },
+      'hot-water': { total: 0, hidden: 0 },
+      'hot-recirc': { total: 0, hidden: 0 },
+      'dwv-drain': { total: 0, hidden: 0 },
+      'dwv-vent': { total: 0, hidden: 0 },
+      'fuel-gas': { total: 0, hidden: 0 },
+      condensate: { total: 0, hidden: 0 },
+      'dryer-vent': { total: 0, hidden: 0 },
+    }
+    for (const n of Object.values(record)) {
+      if (n.type !== 'plumbing:pipe-run' || !belongsToLevel(record, n, levelId)) continue
+      const sys = n.system as PlumbingSystem
+      const bucket = counts[sys]
+      if (bucket) {
+        bucket.total += 1
+        if (n.visible === false) bucket.hidden += 1
+      }
+    }
+    const result = {} as Record<PlumbingSystem, boolean>
+    for (const sys of Object.keys(counts) as PlumbingSystem[]) {
+      result[sys] = counts[sys].total > 0 && counts[sys].hidden === counts[sys].total
+    }
+    return result
+  }, [record, levelId])
+
   const audit = useMemo(
     () => auditScenePlumbing(record, { codeEdition, occupancy }),
     [record, codeEdition, occupancy],
@@ -200,13 +265,14 @@ export default function PlumbingHostPanel() {
   }
 
   const toggleSystem = (sys: PlumbingSystem) => {
-    const willHide = !hiddenSystems[sys]
-    toggleSystemVisibility(sys)
+    const willHide = !derivedHiddenSystems[sys]
     const updates = Object.values(record)
       .filter((n) => n.type === 'plumbing:pipe-run' && n.system === sys && belongsToLevel(record, n, levelId))
       .map((n) => ({ id: n.id, data: { visible: !willHide } }))
     if (updates.length > 0) {
-      updateNodes(updates as never)
+      runAsSingleSceneHistoryStep(useScene, () => {
+        updateNodes(updates as never)
+      })
     }
   }
 
@@ -215,20 +281,17 @@ export default function PlumbingHostPanel() {
       setStatusMsg('Create a building level first before placing equipment.')
       return
     }
-    const existingCount = Object.values(record).filter(
-      (n) => n.type === 'plumbing:equipment' && belongsToLevel(record, n, levelId),
-    ).length
-    const ox = Math.round((0.8 + (existingCount % 5) * 0.65) * 100) / 100
-    const oz = Math.round((0.8 + Math.floor(existingCount / 5) * 0.65) * 100) / 100
+    const [ox, oz] = findOpenPlacementSlot(record, levelId, 0.8, 0.8, 0.65, 0.65)
     const oy = defaultEquipmentPlacementY(selectedEq)
     const outcome = plumbingAgentOperations.plumbing_place_equipment(
       nodes,
       { levelId, equipmentKind: selectedEq, position: [ox, oy, oz] },
       { activeLevelId: levelId },
     )
-    const created = outcome.changes?.create?.[0]
-    if (created) {
-      createNode(created.node, created.parentId as never)
+    if (outcome.changes?.create && outcome.changes.create.length > 0) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        createNodes(outcome.changes.create as never)
+      })
       setStatusMsg(`Placed ${String(outcome.result.name)}.`)
     }
   }
@@ -238,20 +301,17 @@ export default function PlumbingHostPanel() {
       setStatusMsg('Create a building level first before placing manifolds.')
       return
     }
-    const existingCount = Object.values(record).filter(
-      (n) => n.type === 'plumbing:manifold' && belongsToLevel(record, n, levelId),
-    ).length
-    const ox = Math.round((1.0 + (existingCount % 5) * 0.6) * 100) / 100
-    const oz = Math.round((0.5 + Math.floor(existingCount / 5) * 0.6) * 100) / 100
+    const [ox, oz] = findOpenPlacementSlot(record, levelId, 1.0, 0.5, 0.6, 0.6)
     const portCount = selectedMan === 'gas-csst' ? 8 : 12
     const outcome = plumbingAgentOperations.plumbing_place_manifold(
       nodes,
       { levelId, manifoldKind: selectedMan, portCount, position: [ox, 1.35, oz] },
       { activeLevelId: levelId },
     )
-    const created = outcome.changes?.create?.[0]
-    if (created) {
-      createNode(created.node, created.parentId as never)
+    if (outcome.changes?.create && outcome.changes.create.length > 0) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        createNodes(outcome.changes.create as never)
+      })
       setStatusMsg(`Placed ${String(outcome.result.name)}.`)
     }
   }
@@ -261,28 +321,28 @@ export default function PlumbingHostPanel() {
       setStatusMsg('Create a building level first before placing fixtures.')
       return
     }
-    const existingCount = Object.values(record).filter(
-      (n) => n.type === 'plumbing:fixture' && belongsToLevel(record, n, levelId),
-    ).length
-    const ox = Math.round((1.2 + (existingCount % 5) * 0.75) * 100) / 100
-    const oz = Math.round((1.2 + Math.floor(existingCount / 5) * 0.75) * 100) / 100
+    const [ox, oz] = findOpenPlacementSlot(record, levelId, 1.2, 1.2, 0.75, 0.75)
     const roughInY = FIXTURE_SPECS[selectedFix]?.roughInHeightM ?? 0.5
     const outcome = plumbingAgentOperations.plumbing_place_fixture(
       nodes,
       { levelId, fixtureKind: selectedFix, position: [ox, roughInY, oz], codeEdition },
       { activeLevelId: levelId },
     )
-    const created = outcome.changes?.create?.[0]
-    if (created) {
-      createNode(created.node, created.parentId as never)
+    if (outcome.changes?.create && outcome.changes.create.length > 0) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        createNodes(outcome.changes.create as never)
+      })
       setStatusMsg(`Placed ${String(outcome.result.name)}.`)
     }
   }
 
   return (
     <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong style={{ fontSize: 13 }}>Plumbing ({codeEdition})</strong>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          <strong style={{ fontSize: 13 }}>Plumbing ({codeEdition})</strong>
+          <span style={{ fontSize: 10, opacity: 0.75 }}>Level: {activeLevelName}</span>
+        </div>
         <button
           type="button"
           onClick={() => openEditorView(PLUMBING_SCHEDULE_VIEW_ID, { beside: true })}
@@ -392,7 +452,7 @@ export default function PlumbingHostPanel() {
           </span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-          <span>IPC / IFGC Audit</span>
+          <span>{codePrefix} / IFGC Audit</span>
           <button
             type="button"
             onClick={() => {
@@ -488,7 +548,7 @@ export default function PlumbingHostPanel() {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
           {(Object.keys(PLUMBING_SYSTEM_COLORS) as PlumbingSystem[]).map((sys) => {
             const meta = PLUMBING_SYSTEM_COLORS[sys]
-            const hidden = hiddenSystems[sys]
+            const hidden = derivedHiddenSystems[sys]
             return (
               <button
                 key={sys}

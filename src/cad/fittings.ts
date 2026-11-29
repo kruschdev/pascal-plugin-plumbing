@@ -131,6 +131,14 @@ export function buildFittingCad(kind: FittingCadKind): Group {
 }
 
 const UP = new Vector3(0, 1, 0)
+const X_AXIS = new Vector3(1, 0, 0)
+
+function safeQuatFromUp(dir: Vector3): Quaternion {
+  if (dir.y < -0.99999) {
+    return new Quaternion().setFromAxisAngle(X_AXIS, Math.PI)
+  }
+  return new Quaternion().setFromUnitVectors(UP, dir)
+}
 
 /**
  * Build a swept 3D cylindrical pipe run with smooth corner joints, coupling hubs,
@@ -167,11 +175,13 @@ export function buildPipeRunCad(params: {
   const hubRadius = radius * 1.18
   const isRigid = material !== 'pex-a' && material !== 'pex-b' && material !== 'csst'
 
-  // Shared unit geometries reused across all segments, elbows, collars, and nail plates in this run
-  const unitSegGeo = new CylinderGeometry(radius, radius, 1, 12)
+  // Shared unit geometries lazily allocated and reused across segments, elbows, collars, and nail plates in this run
+  let unitSegGeo: CylinderGeometry | null = null
   let jointGeo: SphereGeometry | null = null
   let collarGeo: CylinderGeometry | null = null
-  let nailPlateGeo: BoxGeometry | null = null
+  let studNailPlateGeo: BoxGeometry | null = null
+  let plateNailPlateGeo: BoxGeometry | null = null
+  let firstValidSeg: { start: Vector3; dir: Vector3; len: number } | null = null
 
   for (let i = 1; i < path.length; i++) {
     const a = new Vector3(path[i - 1]![0], path[i - 1]![1], path[i - 1]![2])
@@ -181,9 +191,13 @@ export function buildPipeRunCad(params: {
     if (len < 0.005) continue
 
     const dir = delta.clone().normalize()
-    const quat = new Quaternion().setFromUnitVectors(UP, dir)
+    if (!firstValidSeg) {
+      firstValidSeg = { start: a.clone(), dir: dir.clone(), len }
+    }
+    const quat = safeQuatFromUp(dir)
     const mid = new Vector3().addVectors(a, b).multiplyScalar(0.5)
 
+    unitSegGeo ??= new CylinderGeometry(radius, radius, 1, 12)
     const seg = new Mesh(unitSegGeo, mat)
     seg.position.copy(mid)
     seg.quaternion.copy(quat)
@@ -214,21 +228,30 @@ export function buildPipeRunCad(params: {
     }
   }
 
-  // Optional cleanout plug boss at start of stack/building drain
-  if (hasCleanout && path.length >= 2) {
-    const p0 = path[0]!
+  // Optional cleanout plug boss oriented perpendicular to the first valid pipe segment
+  if (hasCleanout && firstValidSeg) {
+    const { start, dir, len } = firstValidSeg
+    const horizLen = Math.hypot(dir.x, dir.z)
+    const perp =
+      horizLen > 1e-4
+        ? new Vector3(-dir.z / horizLen, 0, dir.x / horizLen)
+        : new Vector3(0, 0, 1)
     const plug = new Mesh(new CylinderGeometry(hubRadius * 1.15, hubRadius * 1.15, 0.08, 14), pool.brass)
-    plug.position.set(p0[0], p0[1] + 0.06, p0[2] + hubRadius)
-    plug.rotation.x = Math.PI / 2
+    plug.position
+      .copy(start)
+      .addScaledVector(dir, Math.min(0.06, len * 0.5))
+      .addScaledVector(perp, hubRadius)
+    plug.quaternion.copy(safeQuatFromUp(perp))
     g.add(plug)
   }
 
-  // Framing Penetration 3D Bore Sleeves & IRC R602.6 / IPC 305.6 Nail Plates (oriented to wall normal on both stud faces)
+  // Framing Penetration 3D Bore Sleeves & IRC R602.6 / IPC 305.6 Nail Plates (oriented to wall normal on both faces)
   const sleeveGeoCache = new Map<string, CylinderGeometry>()
   for (const pen of penetrations) {
     const boreR = Math.max(radius * 1.15, (pen.holeSawIn * 0.0254) / 2)
-    const pDir = new Vector3(pen.pipeDirection[0], pen.pipeDirection[1], pen.pipeDirection[2]).normalize()
-    const quat = new Quaternion().setFromUnitVectors(UP, pDir)
+    const rawDir = new Vector3(pen.pipeDirection[0], pen.pipeDirection[1], pen.pipeDirection[2])
+    const pDir = rawDir.lengthSq() < 1e-8 ? UP.clone() : rawDir.normalize()
+    const quat = safeQuatFromUp(pDir)
     const sleeveMat = pen.codeCompliant ? pool.darkRubber : pool.pexHotRed
     const sleeveLen = pen.memberKind === 'top-plate' ? 0.082 : 0.044 // Proud of 1.5" stud or 3" double top plate by ~3 mm
     const sleeveKey = `${boreR.toFixed(4)}|${sleeveLen}`
@@ -242,15 +265,30 @@ export function buildPipeRunCad(params: {
     sleeve.quaternion.copy(quat)
     g.add(sleeve)
 
-    // Protective steel nail plates on both stud faces when edge clearance < 1-1/4"
-    if (pen.needsNailPlate && pen.memberKind === 'stud') {
-      nailPlateGeo ??= new BoxGeometry(0.042, 0.127, 0.005)
-      const [nx, nz] = pen.wallNormal ?? [0, 1]
+    // Protective steel nail plates on both framing faces when edge clearance < 1-1/4" (studs and bored plates)
+    if (
+      pen.needsNailPlate &&
+      (pen.memberKind === 'stud' || pen.memberKind === 'sole-plate' || pen.memberKind === 'top-plate')
+    ) {
+      const isPlate = pen.memberKind !== 'stud'
+      let activePlateGeo: BoxGeometry
+      if (isPlate) {
+        plateNailPlateGeo ??= new BoxGeometry(0.127, 0.042, 0.005)
+        activePlateGeo = plateNailPlateGeo
+      } else {
+        studNailPlateGeo ??= new BoxGeometry(0.042, 0.127, 0.005)
+        activePlateGeo = studNailPlateGeo
+      }
+      const rawNx = pen.wallNormal?.[0] ?? 0
+      const rawNz = pen.wallNormal?.[1] ?? 1
+      const nLen = Math.hypot(rawNx, rawNz)
+      const nx = nLen > 1e-5 ? rawNx / nLen : 0
+      const nz = nLen > 1e-5 ? rawNz / nLen : 1
       const studHalfDepth = (pen.studDepthM ?? 0.0889) / 2
       const faceOffset = studHalfDepth + 0.003
       const yaw = Math.atan2(nx, nz)
       for (const side of [1, -1] as const) {
-        const plate = new Mesh(nailPlateGeo, pool.galvanizedSteel)
+        const plate = new Mesh(activePlateGeo, pool.galvanizedSteel)
         plate.position.set(
           pen.position[0] + nx * side * faceOffset,
           pen.position[1],

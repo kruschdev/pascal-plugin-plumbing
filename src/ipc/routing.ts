@@ -169,18 +169,23 @@ export function measureDrainPathSlope(path: ReadonlyArray<Vec3>): {
       continue
     }
     horizontalSegments += 1
+    horizDistM += horiz
+    horizDropM += -dy
     if (dy > 0.002) {
       hasUphill = true
       minSlope = Math.min(minSlope, -(dy / horiz) * 12)
     } else {
       const slopeInPerFt = (-dy / horiz) * 12
       minSlope = Math.min(minSlope, slopeInPerFt)
-      horizDistM += horiz
-      horizDropM += -dy
     }
   }
 
-  const overallSlopeInPerFt = horizDistM > 0.05 ? round2((horizDropM / horizDistM) * 12) : 0.25
+  const overallSlopeInPerFt =
+    horizontalSegments > 0
+      ? horizDistM > 0.05
+        ? round2((horizDropM / horizDistM) * 12)
+        : round2(minSlope)
+      : 0.25
   return {
     hasUphillSegment: hasUphill,
     minSegmentSlopeInPerFt: horizontalSegments > 0 ? round2(minSlope) : 0.25,
@@ -216,7 +221,7 @@ export function extractWallSegments(
     const ex = Number(n.end[0])
     const ez = Number(n.end[1])
     const len = Math.hypot(ex - sx, ez - sz)
-    if (len < 0.1) continue
+    if (!Number.isFinite(len) || len < 0.1) continue
     const ux = (ex - sx) / len
     const uz = (ez - sz) / len
     walls.push({
@@ -550,9 +555,14 @@ export function nearestWallToPoint(
 function cleanPath(pts: Vec3[]): Vec3[] {
   const r4 = (v: number) => Math.round(v * 10000) / 10000
   const out: Vec3[] = []
-  for (const p of pts) {
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!
     const prev = out[out.length - 1]
-    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 0.008) {
+    const dist = prev ? Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) : Number.POSITIVE_INFINITY
+    if (!prev || dist > 0.008) {
+      out.push([r4(p[0]), r4(p[1]), r4(p[2])])
+    } else if (i === pts.length - 1 && (dist > 1e-4 || out.length === 1)) {
+      // Preserve exact final destination endpoint without tilting the preceding orthogonal segment
       out.push([r4(p[0]), r4(p[1]), r4(p[2])])
     }
   }
@@ -653,7 +663,10 @@ function minRoofAlongPath(
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1]!
     const b = path[i]!
-    for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+    const segLen = Math.hypot(b[0] - a[0], b[2] - a[2])
+    const steps = Math.max(4, Math.min(64, Math.ceil(segLen / 0.25)))
+    for (let s = 0; s <= steps; s++) {
+      const f = s / steps
       const px = a[0] + (b[0] - a[0]) * f
       const pz = a[2] + (b[2] - a[2]) * f
       const ry = maxRoofYAt(px, pz)
@@ -672,7 +685,10 @@ function exceedsRoofPlane(
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1]!
     const b = path[i]!
-    for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+    const segLen = Math.hypot(b[0] - a[0], b[2] - a[2])
+    const steps = Math.max(4, Math.min(64, Math.ceil(segLen / 0.25)))
+    for (let s = 0; s <= steps; s++) {
+      const f = s / steps
       const px = a[0] + (b[0] - a[0]) * f
       const py = a[1] + (b[1] - a[1]) * f
       const pz = a[2] + (b[2] - a[2]) * f
@@ -1054,6 +1070,9 @@ export function routeDwvDrainRun(params: {
         curZ = startJog[1]
         if (jogY > overrideStartY + 0.02) {
           pts.push([curX, overrideStartY, curZ])
+          curY = overrideStartY
+        } else {
+          curY = jogY
         }
       } else if (from[1] > overrideStartY + 0.02) {
         pts.push([from[0], overrideStartY, from[2]])
@@ -1266,11 +1285,12 @@ export function routeVentRun(params: {
   const env = resolveAllowedEnvelope(buildingBounds, from, stackPoint)
   const checkFootprint = Boolean(buildingBounds) && hasCavityScene(cavityContext)
   // IPC 905.5 (from IPC_DECLARATIVE_RULES): horizontal vent tie-in MUST be >= 6" (0.1524 m) above flood-level rim
-  const ipcMinVentY = floodRimHeightM + IPC_RULE_THRESHOLDS.ventMinAboveFloodRimM + 0.01
-  const minHorizontalVentY = floodRimHeightM + IPC_RULE_THRESHOLDS.ventPlacementMinAboveFloodRimM
-  const minTieInY = floodRimHeightM + IPC_RULE_THRESHOLDS.ventMinAboveFloodRimM + 0.1
+  // IPC 905.2: dry vents must never descend below `from[1]` (zero inverted-U condensate traps)
+  const ipcMinVentY = Math.max(from[1], floodRimHeightM + IPC_RULE_THRESHOLDS.ventMinAboveFloodRimM + 0.01)
+  const minHorizontalVentY = Math.max(from[1], floodRimHeightM + IPC_RULE_THRESHOLDS.ventPlacementMinAboveFloodRimM)
+  const minTieInY = Math.max(from[1], floodRimHeightM + IPC_RULE_THRESHOLDS.ventMinAboveFloodRimM + 0.1)
   const maxSafeCeilingY = ceilingHeightM - 0.08 - pipeRadiusM
-  const rawTieInHeightM = Math.max(minTieInY, ceilingHeightM - 0.15)
+  const rawTieInHeightM = Math.max(minTieInY, Math.min(ceilingHeightM - 0.15, maxSafeCeilingY))
   const minEndpointRoofCap = maxRoofYAt
     ? Math.min(maxRoofYAt(from[0], from[2]), maxRoofYAt(stackPoint[0], stackPoint[1])) - pipeRadiusM - 0.09
     : Infinity
@@ -1283,18 +1303,19 @@ export function routeVentRun(params: {
     tieY = tieInHeightM,
     riserJog?: { x: number; z: number; jogY: number },
   ): Vec3[] => {
-    // Clamp jog elevation to tieY so dry vents never form an inverted-U condensate trap (IPC 905.2)
-    const jy = riserJog ? Math.min(riserJog.jogY, tieY) : tieY
+    const safeTieY = Math.max(from[1], tieY)
+    // Clamp jog elevation into [from[1], safeTieY] so dry vents never descend (IPC 905.2)
+    const jy = riserJog ? Math.max(from[1], Math.min(riserJog.jogY, safeTieY)) : safeTieY
     const pts: Vec3[] = riserJog
       ? [
           from,
           [from[0], jy, from[2]],
           [riserJog.x, jy, riserJog.z],
-          ...(tieY > jy + 0.008 ? [[riserJog.x, tieY, riserJog.z] as Vec3] : []),
+          ...(safeTieY > jy + 0.008 ? [[riserJog.x, safeTieY, riserJog.z] as Vec3] : []),
         ]
-      : [from, [from[0], tieY, from[2]]]
+      : [from, [from[0], safeTieY, from[2]]]
     for (const [wx, wz] of waypoints) {
-      pts.push([wx, tieY, wz])
+      pts.push([wx, safeTieY, wz])
     }
     return cleanPath(pts)
   }
@@ -1436,7 +1457,7 @@ export function routeVentRun(params: {
         cavityContext?.graph &&
         (!maxRoofYAt ||
           cavityContext.graph.ceilingPlenumY + pipeRadiusM <=
-            maxRoofYAt(stackPoint[0], stackPoint[1]) - 0.08 + 1e-4)
+            Math.min(maxRoofYAt(from[0], from[2]), maxRoofYAt(stackPoint[0], stackPoint[1])) - 0.08 + 1e-4)
           ? Math.max(tieInHeightM, cavityContext.graph.ceilingPlenumY)
           : tieInHeightM
       const cav = routePlumbingViaLegalCavity({
@@ -1539,9 +1560,20 @@ export function routePressurizedPipeRun(params: {
         pts.push([(fx + tx) / 2 + offsetM, planeY, (fz + tz) / 2 - offsetM])
       }
     } else if (elbowFirst === 'x') {
-      pts.push([tx + offsetM, planeY, fz + offsetM])
+      if (!euclideanInCavity && Math.abs(offsetM) >= 1e-4) {
+        // Strictly orthogonal 3-segment U/Z offset for rigid / orthogonal runs
+        pts.push([fx, planeY, fz + offsetM])
+        pts.push([tx, planeY, fz + offsetM])
+      } else {
+        pts.push([tx + offsetM, planeY, fz + offsetM])
+      }
     } else {
-      pts.push([fx + offsetM, planeY, tz + offsetM])
+      if (!euclideanInCavity && Math.abs(offsetM) >= 1e-4) {
+        pts.push([fx + offsetM, planeY, fz])
+        pts.push([fx + offsetM, planeY, tz])
+      } else {
+        pts.push([fx + offsetM, planeY, tz + offsetM])
+      }
     }
 
     pts.push([tx, planeY, tz])
@@ -1676,7 +1708,18 @@ export function routePressurizedPipeRun(params: {
       const yLo = Math.min(anchor[1], minPlaneY)
       const yHi = Math.max(anchor[1], maxPlaneY)
       const scored = rawEscapes
-        .filter(([jx, jz]) => !env || (jx >= env.minX - 1e-4 && jx <= env.maxX + 1e-4 && jz >= env.minZ - 1e-4 && jz <= env.maxZ + 1e-4))
+        .filter(([jx, jz]) => {
+          if (env && (jx < env.minX - 1e-4 || jx > env.maxX + 1e-4 || jz < env.minZ - 1e-4 || jz > env.maxZ + 1e-4)) {
+            return false
+          }
+          if (
+            checkFootprint &&
+            exceedsConcaveFootprint([anchor, [jx, anchor[1], jz]], cavityContext, true)
+          ) {
+            return false
+          }
+          return true
+        })
         .map((jog) => {
           const leg: Vec3[] = [
             anchor,
@@ -1701,21 +1744,34 @@ export function routePressurizedPipeRun(params: {
       toRiseHits.length > 0 ? buildLateralEscapeCandidates(to[0], to[2], toRiseHits, edgePad) : [],
     )
 
-    const modes: ReadonlyArray<readonly ['x' | 'z' | 'diag', number]> = [
-      [euclideanInCavity ? 'diag' : 'x', 0],
-      ['x', 0],
-      ['z', 0],
-      ['x', 0.55],
-      ['x', -0.55],
-      ['z', 0.55],
-      ['z', -0.55],
-      ['diag', 0.75],
-      ['diag', -0.75],
-      ['x', 1.15],
-      ['x', -1.15],
-      ['z', 1.15],
-      ['z', -1.15],
-    ]
+    const modes: ReadonlyArray<readonly ['x' | 'z' | 'diag', number]> = euclideanInCavity
+      ? [
+          ['diag', 0],
+          ['x', 0],
+          ['z', 0],
+          ['x', 0.55],
+          ['x', -0.55],
+          ['z', 0.55],
+          ['z', -0.55],
+          ['diag', 0.75],
+          ['diag', -0.75],
+          ['x', 1.15],
+          ['x', -1.15],
+          ['z', 1.15],
+          ['z', -1.15],
+        ]
+      : [
+          ['x', 0],
+          ['z', 0],
+          ['x', 0.55],
+          ['x', -0.55],
+          ['z', 0.55],
+          ['z', -0.55],
+          ['x', 1.15],
+          ['x', -1.15],
+          ['z', 1.15],
+          ['z', -1.15],
+        ]
 
     const isDone = () =>
       (bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation) || evalCount >= maxEval
@@ -1728,13 +1784,19 @@ export function routePressurizedPipeRun(params: {
         const tz = tJog ? tJog[1] : to[2]
         const dynMids = buildObstacleDetourWaypoints([fx, fz], [tx, tz], bestClashes, edgePad)
 
+        const primaryCount = euclideanInCavity ? 3 : 2
         for (const py of planeYs) {
-          for (const [m, off] of modes) {
+          // Try all zero-offset base modes (['diag',0], ['x',0], ['z',0]) and targeted obstacle detours before blind offsets
+          for (const [m, off] of modes.slice(0, primaryCount)) {
             if (tryPressurized(buildCandidate(m, off, py, fJog, tJog))) break
           }
           if (isDone()) break
           for (const mid of dynMids) {
             if (tryPressurized(buildCandidate('x', 0, py, fJog, tJog, mid))) break
+          }
+          if (isDone()) break
+          for (const [m, off] of modes.slice(primaryCount)) {
+            if (tryPressurized(buildCandidate(m, off, py, fJog, tJog))) break
           }
           if (isDone()) break
         }

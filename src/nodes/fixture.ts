@@ -16,7 +16,7 @@ import { Group } from 'three'
 import { z } from 'zod'
 import { buildFixtureCad } from '../cad/fixtures'
 import { getFixtureElectricalDemand } from '../ipc/framing-interop'
-import { FIXTURE_SPECS, type FixtureKind } from '../ipc/tables'
+import { FIXTURE_SPECS, type FixtureKind, PIPE_NOMINAL_INCHES } from '../ipc/tables'
 import { ElectricalDemandSchema } from './equipment'
 
 const Vec3Schema = z.tuple([z.number(), z.number(), z.number()])
@@ -59,7 +59,7 @@ export const PipeNominalSizeEnum = z.enum([
 export const PlumbingFixtureNode = BaseNode.extend({
   id: objectId('plumbfix'),
   type: nodeType('plumbing:fixture'),
-  position: Vec3Schema.default([0, 0.5, 0]),
+  position: Vec3Schema.default([0, 0.53, 0]),
   rotation: z.number().default(0),
   fixtureKind: FixtureKindEnum.default('lavatory'),
   roomName: z.string().default('Bathroom'),
@@ -97,14 +97,18 @@ export function getPlumbingFixturePorts(node: PlumbingFixtureNode): NodePort[] {
   const backDir: [number, number, number] = [-Math.sin(rot), 0, -Math.cos(rot)]
   const ports: NodePort[] = []
   if (node.drainSize) {
-    ports.push({ id: 'drain', position: [x, Math.max(0, y - 0.15), zPos], direction: [0, -1, 0], diameter: 2, system: 'dwv' })
+    const drainDia = PIPE_NOMINAL_INCHES[node.drainSize] ?? 2
+    ports.push({ id: 'drain', position: [x, Math.max(0, y - 0.15), zPos], direction: [0, -1, 0], diameter: drainDia, system: 'dwv' })
   }
-  if (node.supplySize) {
-    const [cx, cz] = rotateLocal2D(x, zPos, 0.08, 0, rot)
-    ports.push({ id: 'cold', position: [cx, y, cz], direction: backDir, diameter: 0.5, system: 'water' })
+  if (node.supplySize && (node.wsfuCold > 0 || node.wsfuHot > 0)) {
+    const supplyDia = PIPE_NOMINAL_INCHES[node.supplySize] ?? 0.5
+    if (node.wsfuCold > 0) {
+      const [cx, cz] = rotateLocal2D(x, zPos, 0.08, 0, rot)
+      ports.push({ id: 'cold', position: [cx, y, cz], direction: backDir, diameter: supplyDia, system: 'water' })
+    }
     if (node.wsfuHot > 0) {
       const [hx, hz] = rotateLocal2D(x, zPos, -0.08, 0, rot)
-      ports.push({ id: 'hot', position: [hx, y, hz], direction: backDir, diameter: 0.5, system: 'water' })
+      ports.push({ id: 'hot', position: [hx, y, hz], direction: backDir, diameter: supplyDia, system: 'water' })
     }
   }
   return ports

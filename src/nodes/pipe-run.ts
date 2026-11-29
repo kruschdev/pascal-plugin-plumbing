@@ -25,7 +25,13 @@ import {
   resolveNodeLevelId,
 } from '../ipc/framing-interop'
 import { extractWallSegments } from '../ipc/routing'
-import { type PipeMaterial, type PipeNominalSize, type PlumbingSystem, getPipeOuterDiameterM } from '../ipc/tables'
+import {
+  PIPE_NOMINAL_INCHES,
+  type PipeMaterial,
+  type PipeNominalSize,
+  type PlumbingSystem,
+  getPipeOuterDiameterM,
+} from '../ipc/tables'
 import { PipeNominalSizeEnum } from './fixture'
 
 const Vec3Schema = z.tuple([z.number(), z.number(), z.number()])
@@ -99,12 +105,34 @@ export function getPlumbingPipeRunPorts(node: PlumbingPipeRunNode): NodePort[] {
   const start = node.path[0]
   const end = node.path[node.path.length - 1]
   if (!start || !end) return []
-  const second = node.path[1] ?? end
-  const prev = node.path[node.path.length - 2] ?? start
-  const sys = node.system.startsWith('dwv') ? 'dwv' : node.system === 'fuel-gas' ? 'gas' : 'water'
+  let second = end
+  for (let i = 1; i < node.path.length; i++) {
+    const p = node.path[i]!
+    if (Math.hypot(p[0] - start[0], p[1] - start[1], p[2] - start[2]) >= 1e-5) {
+      second = p
+      break
+    }
+  }
+  let prev = start
+  for (let i = node.path.length - 2; i >= 0; i--) {
+    const p = node.path[i]!
+    if (Math.hypot(end[0] - p[0], end[1] - p[1], end[2] - p[2]) >= 1e-5) {
+      prev = p
+      break
+    }
+  }
+  const sys =
+    node.system.startsWith('dwv') || node.system === 'condensate'
+      ? 'dwv'
+      : node.system === 'fuel-gas'
+        ? 'gas'
+        : node.system === 'dryer-vent'
+          ? 'exhaust'
+          : 'water'
+  const diameter = PIPE_NOMINAL_INCHES[node.nominalSize as PipeNominalSize] ?? 1
   return [
-    { id: 'start', position: start, direction: normalizeDir(start, second, -1), diameter: 1, system: sys },
-    { id: 'end', position: end, direction: normalizeDir(prev, end, 1), diameter: 1, system: sys },
+    { id: 'start', position: start, direction: normalizeDir(start, second, -1), diameter, system: sys },
+    { id: 'end', position: end, direction: normalizeDir(prev, end, 1), diameter, system: sys },
   ]
 }
 
@@ -250,6 +278,7 @@ export const plumbingPipeRunRenderDefinition: NodeDefinition<typeof PlumbingPipe
   geometry: buildPlumbingPipeRunGeometry,
   geometryKey: (n) =>
     JSON.stringify([
+      n.parentId ?? null,
       n.path,
       n.system,
       n.material,

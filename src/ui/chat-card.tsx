@@ -9,8 +9,10 @@ import { PLUMBING_SCHEDULE_VIEW_ID } from './plumbing-panel'
 
 export default function PlumbingChatCard({ toolName, output, state, actions }: ChatToolCardProps) {
   const data = output?.data as Record<string, unknown> | undefined
-  const findings = Array.isArray(data?.findings)
-    ? (data.findings as Array<{ id: string; title: string; codeRef: string; nodeIds?: string[] }>)
+  const rawFindings =
+    data?.findings ?? (data?.audit as { findings?: unknown } | undefined)?.findings
+  const findings = Array.isArray(rawFindings)
+    ? (rawFindings as Array<{ id: string; title: string; codeRef: string; nodeIds?: string[] }>)
     : []
   const scheduleObj = data?.schedule as
     | {
@@ -33,6 +35,8 @@ export default function PlumbingChatCard({ toolName, output, state, actions }: C
   const routedNodeId = typeof data?.nodeId === 'string' ? data.nodeId : null
   const lengthFt = typeof data?.lengthFt === 'number' ? data.lengthFt : null
   const slopeInPerFt = typeof data?.slopeInPerFt === 'number' ? data.slopeInPerFt : null
+  const showSlope =
+    slopeInPerFt !== null && (slopeInPerFt !== 0 || data?.system === 'dwv-drain')
 
   return (
     <div
@@ -95,7 +99,11 @@ export default function PlumbingChatCard({ toolName, output, state, actions }: C
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
           <span>
             <strong>Routed Pipe:</strong> {lengthFt} ft
-            {slopeInPerFt !== null && slopeInPerFt > 0 ? ` · ${slopeInPerFt}"/ft slope` : ''}
+            {showSlope && (
+              <span style={slopeInPerFt! <= 0 ? { color: '#ef4444', fontWeight: 600 } : undefined}>
+                {` · ${slopeInPerFt}"/ft slope`}
+              </span>
+            )}
             {penetrations ? ` · ${penetrations.length} bore(s)` : ''}
           </span>
           {routedNodeId && (

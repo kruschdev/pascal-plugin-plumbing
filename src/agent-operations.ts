@@ -51,12 +51,45 @@ function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
 }
 
 function resolveLevelId(nodes: SceneNodes, requested: string | undefined, ctx: AgentContext): string | null {
-  if (requested && nodes[requested]) return requested
-  if (ctx.activeLevelId && nodes[ctx.activeLevelId]) return ctx.activeLevelId
+  const record = asRecord(nodes)
+  if (requested && nodes[requested]) {
+    if ((nodes[requested] as { type?: string }).type === 'level') return requested
+    const resolved = resolveNodeLevelId(record, record[requested]!)
+    if (resolved && nodes[resolved] && (nodes[resolved] as { type?: string }).type === 'level') return resolved
+  }
+  if (ctx.activeLevelId && nodes[ctx.activeLevelId]) {
+    if ((nodes[ctx.activeLevelId] as { type?: string }).type === 'level') return ctx.activeLevelId
+    const resolved = resolveNodeLevelId(record, record[ctx.activeLevelId]!)
+    if (resolved && nodes[resolved] && (nodes[resolved] as { type?: string }).type === 'level') return resolved
+  }
   for (const n of Object.values(nodes)) {
     if ((n as { type?: string }).type === 'level') return (n as { id: string }).id
   }
   return null
+}
+
+function defaultRoomNameForFixture(kind: FixtureKind): string {
+  switch (kind) {
+    case 'kitchen-sink':
+    case 'dishwasher':
+    case 'garbage-disposal':
+    case 'grease-interceptor':
+      return 'Kitchen'
+    case 'clothes-washer':
+    case 'laundry-sink':
+      return 'Laundry'
+    case 'hose-bibb':
+      return 'Exterior'
+    case 'floor-drain':
+    case 'mop-sink':
+      return 'Utility'
+    case 'bar-sink':
+      return 'Bar'
+    case 'drinking-fountain':
+      return 'Corridor'
+    default:
+      return 'Bathroom'
+  }
 }
 
 function deterministicId(prefix: string, nodes: SceneNodes): string {
@@ -67,11 +100,22 @@ function deterministicId(prefix: string, nodes: SceneNodes): string {
 
 function collectAllScenePenetrations(nodes: Readonly<Record<string, SceneNodeLike>>): FramingPenetration[] {
   const out: FramingPenetration[] = []
+  const wallsByLevel = new Map<string, ReturnType<typeof extractWallSegments>>()
+  const bonesByLevel = new Map<string, ReturnType<typeof extractBonesPlumbingContext>>()
   for (const n of Object.values(nodes)) {
     if (n.type !== 'plumbing:pipe-run' || !Array.isArray(n.path)) continue
     const lvlId = resolveNodeLevelId(nodes, n)
-    const walls = extractWallSegments(nodes, lvlId)
-    const bones = extractBonesPlumbingContext(nodes, lvlId)
+    const cacheKey = lvlId ?? '__root__'
+    let walls = wallsByLevel.get(cacheKey)
+    if (!walls) {
+      walls = extractWallSegments(nodes, lvlId)
+      wallsByLevel.set(cacheKey, walls)
+    }
+    let bones = bonesByLevel.get(cacheKey)
+    if (!bones) {
+      bones = extractBonesPlumbingContext(nodes, lvlId)
+      bonesByLevel.set(cacheKey, bones)
+    }
     out.push(
       ...computePipeFramingPenetrations({
         pipeRunId: n.id,
@@ -134,6 +178,7 @@ export const plumbingAgentOperations = {
         : kind === 'water-heater-tankless-gas'
           ? 199000
           : 0
+    const isWaterHeater = kind.startsWith('water-heater-')
     const node = {
       object: 'node',
       id,
@@ -150,9 +195,9 @@ export const plumbingAgentOperations = {
       gasBtuh: input.gasBtuh ?? defaultGasBtuh,
       watts: input.watts ?? (electricalDemand?.loadVa ?? 0),
       ...(typeof input.roomVolumeCuFt === 'number' ? { roomVolumeCuFt: input.roomVolumeCuFt } : {}),
-      hasDrainPan: true,
-      hasTpDischarge: true,
-      hasExpansionTank: true,
+      hasDrainPan: isWaterHeater,
+      hasTpDischarge: isWaterHeater,
+      hasExpansionTank: isWaterHeater,
       electricalDemand,
     } as unknown as AnyNode
 
@@ -269,7 +314,7 @@ export const plumbingAgentOperations = {
       position: resolvedPos,
       rotation: input.rotation ?? 0,
       fixtureKind: kind,
-      roomName: input.roomName ?? 'Bathroom',
+      roomName: input.roomName ?? defaultRoomNameForFixture(kind),
       dfu,
       wsfuCold: spec.wsfuCold,
       wsfuHot: spec.wsfuHot,
@@ -309,6 +354,7 @@ export const plumbingAgentOperations = {
   ): {
     result: {
       nodeId: string
+      system: PlumbingSystem
       lengthFt: number
       slopeInPerFt: number
       detoured: boolean
@@ -436,7 +482,7 @@ export const plumbingAgentOperations = {
     } as unknown as AnyNode
 
     return {
-      result: { nodeId: id, lengthFt, slopeInPerFt, detoured, clashes, penetrations },
+      result: { nodeId: id, system, lengthFt, slopeInPerFt, detoured, clashes, penetrations },
       changes: { create: [{ node, parentId: levelId }] },
     }
   },
@@ -483,8 +529,13 @@ export const plumbingAgentOperations = {
     const origRecord = asRecord(nodes)
     const baseNodes: Record<string, SceneNodeLike> = { ...origRecord }
     if (input.clearExisting !== false) {
+      const levelCount = Object.values(origRecord).filter((n) => n.type === 'level').length
+      const allowRootOrphans = levelCount <= 1
       for (const [id, n] of Object.entries(origRecord)) {
-        if (n.type.startsWith('plumbing:') && (!n.parentId || belongsToLevel(origRecord, n, levelId))) {
+        if (
+          n.type.startsWith('plumbing:') &&
+          ((allowRootOrphans && !n.parentId) || belongsToLevel(origRecord, n, levelId))
+        ) {
           deleteIds.push(id)
           delete baseNodes[id]
         }
@@ -601,15 +652,20 @@ export const plumbingAgentOperations = {
     nodes: SceneNodes,
     input: {
       codeEdition?: CodeEdition
+      occupancy?: OccupancyType
       laborRateUsd?: number
       materialMarkupPct?: number
       salesTaxPct?: number
     },
   ) => {
     const record = asRecord(nodes)
-    const schedule = buildPlumbingSchedule(record, { codeEdition: input.codeEdition ?? 'IPC-2021' })
+    const schedule = buildPlumbingSchedule(record, {
+      codeEdition: input.codeEdition ?? 'IPC-2021',
+      occupancy: input.occupancy,
+    })
     const bom = buildPlumbingBom(record, {
       codeEdition: input.codeEdition ?? 'IPC-2021',
+      occupancy: input.occupancy,
       laborRateUsd: input.laborRateUsd ?? 115,
       materialMarkupPct: input.materialMarkupPct ?? 0,
       salesTaxPct: input.salesTaxPct ?? 0,
@@ -627,8 +683,11 @@ export const plumbingAgentOperations = {
     }
   },
 
-  plumbing_audit_ipc: (nodes: SceneNodes, input: { codeEdition?: CodeEdition }) => {
-    const audit = auditScenePlumbing(asRecord(nodes), { codeEdition: input.codeEdition ?? 'IPC-2021' })
+  plumbing_audit_ipc: (nodes: SceneNodes, input: { codeEdition?: CodeEdition; occupancy?: OccupancyType }) => {
+    const audit = auditScenePlumbing(asRecord(nodes), {
+      codeEdition: input.codeEdition ?? 'IPC-2021',
+      occupancy: input.occupancy,
+    })
     return {
       result: audit,
     }

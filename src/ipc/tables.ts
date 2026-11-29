@@ -763,7 +763,15 @@ export function isCtsMaterial(material: PipeMaterial): boolean {
 }
 
 export function getPipeOuterDiameterM(size: PipeNominalSize, material: PipeMaterial): number {
-  const entry = PIPE_OD_INCHES[size]
+  const entry = PIPE_OD_INCHES[size] ?? PIPE_OD_INCHES['1/2"']
   const odIn = isCtsMaterial(material) ? entry.cts : entry.ips
   return odIn * INCHES_TO_METERS
+}
+
+/**
+ * RFC 4180 CSV field escaping (handles commas, double quotes, LF, and CR).
+ */
+export function csvEscape(v: string | number): string {
+  const s = String(v)
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }

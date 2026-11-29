@@ -30,13 +30,13 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
   const setActiveTab = usePlumbingUi((s) => s.setActiveTab)
   const setSelectedManifoldId = usePlumbingUi((s) => s.setSelectedManifoldId)
 
-  const audit = useMemo(
-    () => auditScenePlumbing(nodes, { codeEdition, occupancy }),
-    [nodes, codeEdition, occupancy],
-  )
   const raw = node as unknown as SceneNodeLike | undefined
+  const audit = useMemo(
+    () => (raw ? auditScenePlumbing(nodes, { codeEdition, occupancy }) : null),
+    [raw, nodes, codeEdition, occupancy],
+  )
   const nodeFindings = useMemo(
-    () => (raw ? audit.findings.filter((f) => f.nodeIds.includes(raw.id)) : []),
+    () => (raw && audit ? audit.findings.filter((f) => f.nodeIds.includes(raw.id)) : []),
     [audit, raw],
   )
 

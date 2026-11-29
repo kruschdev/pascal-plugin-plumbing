@@ -5,14 +5,15 @@
  * Plumbing's signature interactive 3D cutaway view inside the split-pane Plumbing Schedule.
  */
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AmbientLight,
   type BufferGeometry,
   Color,
   DirectionalLight,
+  type Group,
   type Material,
-  Mesh,
+  type Object3D,
   PerspectiveCamera,
   Scene,
   WebGLRenderer,
@@ -23,6 +24,37 @@ import {
   buildWiredManifoldCutawayCad,
 } from '../cad/manifold-interior'
 import type { ManifoldKind } from '../ipc/tables'
+
+function disposeObject3DTree(root: Object3D): void {
+  const geometries = new Set<BufferGeometry>()
+  const materials = new Set<Material>()
+  root.traverse((obj) => {
+    const candidate = obj as Object3D & {
+      geometry?: BufferGeometry
+      material?: Material | Material[]
+    }
+    if (candidate.geometry && typeof candidate.geometry.dispose === 'function') {
+      geometries.add(candidate.geometry)
+    }
+    if (Array.isArray(candidate.material)) {
+      for (const m of candidate.material) {
+        if (m && typeof m.dispose === 'function') materials.add(m)
+      }
+    } else if (candidate.material && typeof candidate.material.dispose === 'function') {
+      materials.add(candidate.material)
+    }
+  })
+  for (const geo of geometries) geo.dispose()
+  for (const mat of materials) mat.dispose()
+}
+
+type CutawayContext = {
+  scene: Scene
+  camera: PerspectiveCamera
+  renderer: WebGLRenderer
+  model: Group | null
+  rotY: number
+}
 
 export default function ManifoldCutawayView({
   manifoldKind,
@@ -38,13 +70,28 @@ export default function ManifoldCutawayView({
   onChangeViewMode: (m: ManifoldCutawayViewMode) => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const ctxRef = useRef<CutawayContext | null>(null)
+  const [webglError, setWebglError] = useState<string | null>(null)
 
+  const portsKey = useMemo(() => JSON.stringify(ports), [ports])
+  const stablePorts = useMemo(() => ports, [portsKey])
+
+  // Effect 1: Create & persist WebGLRenderer / Scene / Camera across prop updates
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
 
     const width = Math.max(320, el.clientWidth || 520)
     const height = 340
+
+    let renderer: WebGLRenderer
+    try {
+      renderer = new WebGLRenderer({ antialias: true })
+    } catch {
+      setWebglError('WebGL is unavailable in this browser context. 3D cutaway preview disabled.')
+      return
+    }
+    setWebglError(null)
 
     const scene = new Scene()
     scene.background = new Color(0x0f172a)
@@ -53,7 +100,6 @@ export default function ManifoldCutawayView({
     camera.position.set(0.32, 0.12, 1.95)
     camera.lookAt(0.14, 0, 0)
 
-    const renderer = new WebGLRenderer({ antialias: true })
     renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     el.innerHTML = ''
@@ -64,37 +110,37 @@ export default function ManifoldCutawayView({
     key.position.set(2, 3, 4)
     scene.add(key)
 
-    const model = buildWiredManifoldCutawayCad({
-      manifoldKind,
-      portCount,
-      viewMode,
-      ports,
-    })
-    scene.add(model)
+    const ctx: CutawayContext = {
+      scene,
+      camera,
+      renderer,
+      model: null,
+      rotY: -0.18,
+    }
+    ctxRef.current = ctx
 
     let dragging = false
     let prevX = 0
-    let rotY = -0.18
-    model.rotation.y = rotY
 
     const onDown = (e: PointerEvent) => {
       dragging = true
       prevX = e.clientX
     }
     const onMove = (e: PointerEvent) => {
-      if (!dragging) return
-      rotY += (e.clientX - prevX) * 0.01
+      if (!dragging || !ctx.model) return
+      ctx.rotY += (e.clientX - prevX) * 0.01
       prevX = e.clientX
-      model.rotation.y = rotY
+      ctx.model.rotation.y = ctx.rotY
       renderer.render(scene, camera)
     }
-    const onUp = () => {
+    const onUpOrCancel = () => {
       dragging = false
     }
 
     renderer.domElement.addEventListener('pointerdown', onDown)
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointerup', onUpOrCancel)
+    window.addEventListener('pointercancel', onUpOrCancel)
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -107,32 +153,55 @@ export default function ManifoldCutawayView({
           })
         : null
     resizeObserver?.observe(el)
-    renderer.render(scene, camera)
 
     return () => {
       resizeObserver?.disconnect()
       renderer.domElement.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      const geometries = new Set<BufferGeometry>()
-      const materials = new Set<Material>()
-      model.traverse((obj) => {
-        if (obj instanceof Mesh) {
-          if (obj.geometry) geometries.add(obj.geometry as BufferGeometry)
-          if (Array.isArray(obj.material)) {
-            for (const m of obj.material) materials.add(m as Material)
-          } else if (obj.material) {
-            materials.add(obj.material as Material)
-          }
-        }
-      })
-      for (const geo of geometries) geo.dispose()
-      for (const mat of materials) mat.dispose()
+      window.removeEventListener('pointerup', onUpOrCancel)
+      window.removeEventListener('pointercancel', onUpOrCancel)
+      if (ctx.model) {
+        scene.remove(ctx.model)
+        disposeObject3DTree(ctx.model)
+        ctx.model = null
+      }
       scene.clear()
       renderer.dispose()
+      renderer.forceContextLoss()
+      ctxRef.current = null
       el.innerHTML = ''
     }
-  }, [manifoldKind, portCount, viewMode, ports])
+  }, [])
+
+  // Effect 2: Rebuild & swap ONLY the 3D manifold mesh group when parameters change
+  useEffect(() => {
+    const ctx = ctxRef.current
+    if (!ctx) return
+
+    if (ctx.model) {
+      ctx.scene.remove(ctx.model)
+      disposeObject3DTree(ctx.model)
+      ctx.model = null
+    }
+
+    const model = buildWiredManifoldCutawayCad({
+      manifoldKind,
+      portCount,
+      viewMode,
+      ports: stablePorts,
+    })
+    model.rotation.y = ctx.rotY
+    ctx.scene.add(model)
+    ctx.model = model
+    ctx.renderer.render(ctx.scene, ctx.camera)
+  }, [manifoldKind, portCount, viewMode, stablePorts])
+
+  const caption =
+    manifoldKind === 'gas-csst'
+      ? 'Drag horizontally to orbit. Shows brass CSST fuel-gas distribution block, black-iron main feed, yellow CSST appliance branches, galvanized steel nail plates (IRC R602.6), and adjacent 3" PVC DWV stack inside a 2x6 wet wall.'
+      : manifoldKind === 'copper-header'
+        ? 'Drag horizontally to orbit. Shows Type L Copper hot & cold distribution headers, brass quarter-turn isolation ball valves, galvanized steel nail plates (IRC R602.6), and adjacent 3" PVC DWV stack inside a 2x6 wet wall.'
+        : 'Drag horizontally to orbit. Shows color-coded Red Hot & Blue Cold PEX-A home-run quarter-turn ball valves, galvanized steel nail plates (IRC R602.6), and adjacent 3" PVC DWV stack inside a 2x6 wet wall.'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -164,22 +233,38 @@ export default function ManifoldCutawayView({
         ))}
       </div>
 
-      <div
-        ref={containerRef}
-        style={{
-          width: '100%',
-          height: 340,
-          borderRadius: 8,
-          overflow: 'hidden',
-          border: '1px solid var(--border, rgba(255,255,255,0.16))',
-          cursor: 'grab',
-        }}
-      />
+      {webglError ? (
+        <div
+          style={{
+            width: '100%',
+            height: 340,
+            borderRadius: 8,
+            border: '1px solid var(--border, rgba(255,255,255,0.16))',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+            fontSize: 12,
+            opacity: 0.85,
+          }}
+        >
+          {webglError}
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          style={{
+            width: '100%',
+            height: 340,
+            borderRadius: 8,
+            overflow: 'hidden',
+            border: '1px solid var(--border, rgba(255,255,255,0.16))',
+            cursor: 'grab',
+          }}
+        />
+      )}
 
-      <div style={{ fontSize: 11, opacity: 0.8 }}>
-        Drag horizontally to orbit. Shows color-coded Red Hot &amp; Blue Cold PEX-A home-run quarter-turn ball valves,
-        galvanized steel nail plates (IRC R602.6), and adjacent 3&quot; PVC DWV stack inside a 2x6 wet wall.
-      </div>
+      <div style={{ fontSize: 11, opacity: 0.8 }}>{caption}</div>
     </div>
   )
 }

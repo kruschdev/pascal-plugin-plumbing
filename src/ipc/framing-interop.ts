@@ -18,6 +18,7 @@ import {
   type EquipmentKind,
   type FixtureKind,
   INCHES_TO_METERS,
+  METERS_TO_INCHES,
   type PipeMaterial,
   type PipeNominalSize,
   getPipeOuterDiameterM,
@@ -64,10 +65,12 @@ export type ElectricalPowerDemand = {
   label: string
 }
 
-const NEC_STANDARD_BREAKERS = [15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200] as const
+const NEC_STANDARD_BREAKERS = [
+  15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 225, 250, 300, 350, 400,
+] as const
 
 /**
- * Compute minimum NEC 240.6(A) standard breaker rating for a continuous 240V water-heating load
+ * Compute minimum NEC 240.6(A) standard breaker rating for a continuous water-heating/equipment load
  * per NEC 422.11(E) / 422.13 (125% of nameplate current).
  */
 export function standardNec240BreakerAmps(watts: number, voltage = 240): number {
@@ -75,7 +78,7 @@ export function standardNec240BreakerAmps(watts: number, voltage = 240): number 
   for (const std of NEC_STANDARD_BREAKERS) {
     if (std >= minAmps) return std
   }
-  return 200
+  return Math.ceil(minAmps / 50) * 50
 }
 
 /**
@@ -120,13 +123,15 @@ export function getEquipmentElectricalDemand(
         label: 'Heat Pump Water Heater (Hybrid)',
       }
     }
-    case 'water-heater-tankless-gas':
+    case 'water-heater-tankless-gas': {
+      const watts = customWatts && customWatts > 0 ? customWatts : 300
+      const amps = Math.max(15, standardNec240BreakerAmps(watts, 120))
       return {
         required: true,
         voltage: 120,
         poles: 1,
-        breakerAmps: 15,
-        loadVa: 300,
+        breakerAmps: amps,
+        loadVa: watts,
         continuous: false,
         dedicatedCircuit: false,
         gfciRequired: true,
@@ -134,13 +139,16 @@ export function getEquipmentElectricalDemand(
         loadCategory: 'appliance',
         label: 'Tankless Gas WH Ignition / Blower',
       }
-    case 'sump-pump':
+    }
+    case 'sump-pump': {
+      const watts = customWatts && customWatts > 0 ? customWatts : 1200
+      const amps = Math.max(20, standardNec240BreakerAmps(watts, 120))
       return {
         required: true,
         voltage: 120,
         poles: 1,
-        breakerAmps: 20,
-        loadVa: 1200,
+        breakerAmps: amps,
+        loadVa: watts,
         continuous: false,
         dedicatedCircuit: true,
         gfciRequired: true,
@@ -148,13 +156,16 @@ export function getEquipmentElectricalDemand(
         loadCategory: 'motor',
         label: 'Sump Pump (Dedicated GFCI)',
       }
-    case 'sewage-ejector':
+    }
+    case 'sewage-ejector': {
+      const watts = customWatts && customWatts > 0 ? customWatts : 1440
+      const amps = Math.max(20, standardNec240BreakerAmps(watts, 120))
       return {
         required: true,
         voltage: 120,
         poles: 1,
-        breakerAmps: 20,
-        loadVa: 1440,
+        breakerAmps: amps,
+        loadVa: watts,
         continuous: false,
         dedicatedCircuit: true,
         gfciRequired: true,
@@ -162,13 +173,16 @@ export function getEquipmentElectricalDemand(
         loadCategory: 'motor',
         label: 'Sewage Ejector Pump (Dedicated GFCI)',
       }
-    case 'recirc-pump':
+    }
+    case 'recirc-pump': {
+      const watts = customWatts && customWatts > 0 ? customWatts : 180
+      const amps = Math.max(15, standardNec240BreakerAmps(watts, 120))
       return {
         required: true,
         voltage: 120,
         poles: 1,
-        breakerAmps: 15,
-        loadVa: 180,
+        breakerAmps: amps,
+        loadVa: watts,
         continuous: true,
         dedicatedCircuit: false,
         gfciRequired: true,
@@ -176,13 +190,16 @@ export function getEquipmentElectricalDemand(
         loadCategory: 'motor',
         label: 'Hot Water Recirculation Pump',
       }
-    case 'water-softener':
+    }
+    case 'water-softener': {
+      const watts = customWatts && customWatts > 0 ? customWatts : 150
+      const amps = Math.max(15, standardNec240BreakerAmps(watts, 120))
       return {
         required: true,
         voltage: 120,
         poles: 1,
-        breakerAmps: 15,
-        loadVa: 150,
+        breakerAmps: amps,
+        loadVa: watts,
         continuous: false,
         dedicatedCircuit: false,
         gfciRequired: true,
@@ -190,6 +207,7 @@ export function getEquipmentElectricalDemand(
         loadCategory: 'appliance',
         label: 'Water Softener Control Head',
       }
+    }
     default:
       return null
   }
@@ -403,12 +421,17 @@ export function extractBonesPlumbingContext(
       : undefined
   const wallRules = new Map<string, BonesWallRule>()
 
-  const rawOverrides = framingNode?.wallOverrides
-  if (rawOverrides && typeof rawOverrides === 'object') {
+  const defaultConstruction: BonesWallConstruction = framingSystem === 'lgs' ? 'lgs' : 'framed'
+  const applyOverrides = (rawOverrides: unknown) => {
+    if (!rawOverrides || typeof rawOverrides !== 'object') return
     for (const [wallId, rawRule] of Object.entries(rawOverrides as Record<string, unknown>)) {
       if (typeof rawRule === 'string') {
         const construction: BonesWallConstruction =
-          rawRule === 'lgs' || rawRule === 'cmu' || rawRule === 'skip' ? rawRule : 'framed'
+          rawRule === 'lgs' || rawRule === 'cmu' || rawRule === 'skip'
+            ? rawRule
+            : rawRule === 'framed'
+              ? 'framed'
+              : defaultConstruction
         wallRules.set(wallId, {
           construction,
           spacingIn: defaultSpacingIn,
@@ -420,10 +443,13 @@ export function extractBonesPlumbingContext(
       }
       if (!rawRule || typeof rawRule !== 'object') continue
       const r = rawRule as Record<string, unknown>
+      const prev = wallRules.get(wallId)
       const construction: BonesWallConstruction =
         r.construction === 'lgs' || r.construction === 'cmu' || r.construction === 'skip'
           ? r.construction
-          : 'framed'
+          : r.construction === 'framed'
+            ? 'framed'
+            : (prev?.construction ?? defaultConstruction)
       const rawSpacing = r.studSpacingIn ?? r.spacingIn
       const spacingIn: 12 | 16 | 24 =
         rawSpacing === 12
@@ -432,19 +458,25 @@ export function extractBonesPlumbingContext(
             ? 16
             : rawSpacing === 24
               ? 24
-              : defaultSpacingIn
+              : (prev?.spacingIn ?? defaultSpacingIn)
       const studDepthIn: number | undefined =
-        r.studSize === '2x6' ? 5.5 : r.studSize === '2x4' ? 3.5 : undefined
+        r.studSize === '2x6' ? 5.5 : r.studSize === '2x4' ? 3.5 : prev?.studDepthIn
       wallRules.set(wallId, {
         construction,
         spacingIn,
         studThicknessM: DRESSED_STUD_THICKNESS_M,
         ...(typeof studDepthIn === 'number' ? { studDepthIn } : {}),
-        isLoadBearing: Boolean(r.isLoadBearing || r.isShearWall || r.construction === 'shear-wall'),
-        isWetWall: Boolean(r.isWetWall),
+        isLoadBearing:
+          r.isLoadBearing !== undefined || r.isShearWall !== undefined || r.construction === 'shear-wall'
+            ? Boolean(r.isLoadBearing || r.isShearWall || r.construction === 'shear-wall')
+            : Boolean(prev?.isLoadBearing),
+        isWetWall: r.isWetWall !== undefined ? Boolean(r.isWetWall) : Boolean(prev?.isWetWall),
       })
     }
   }
+  // Seed per-wall Bones overrides first, then layer Priority #1 Structural overrides on top
+  applyOverrides(bonesNode?.wallOverrides)
+  applyOverrides(structuralNode?.wallOverrides)
 
   let waterHeaterAnchor: BonesPlumbingServiceAnchor | null = null
   let waterEntryAnchor: BonesPlumbingServiceAnchor | null = null
@@ -454,9 +486,16 @@ export function extractBonesPlumbingContext(
     if (n.type !== 'bones:service' || !belongsToLevel(nodes, n, levelId)) continue
     const st = n.serviceType
     if (st !== 'water-heater' && st !== 'water-entry' && st !== 'sewer-exit') continue
-    const pos = Array.isArray(n.position) && n.position.length >= 3
+    const rawPos = Array.isArray(n.position) && n.position.length >= 3
       ? ([Number(n.position[0]), Number(n.position[1]), Number(n.position[2])] as Vec3)
       : undefined
+    const pos =
+      rawPos &&
+      Number.isFinite(rawPos[0]) &&
+      Number.isFinite(rawPos[1]) &&
+      Number.isFinite(rawPos[2])
+        ? rawPos
+        : undefined
     const anchor: BonesPlumbingServiceAnchor = {
       nodeId: n.id,
       serviceType: st,
@@ -550,7 +589,7 @@ export function checkWetWallPipeFit(params: {
       needsNailPlate: true,
       borePctOfStud: borePct,
       codeRef: 'IRC R602.6 / Wet Wall',
-      reason: `${pipeSize} ${material.toUpperCase()} (${(requiredCavityM * 39.37).toFixed(2)}" w/ hub) exceeds ${(cavityDepthM * 39.37).toFixed(1)}" stud cavity; upgrade to 2x6 wet wall (5.5" cavity) or pipe chase.`,
+      reason: `${pipeSize} ${material.toUpperCase()} (${(requiredCavityM * METERS_TO_INCHES).toFixed(2)}" w/ hub) exceeds ${(cavityDepthM * METERS_TO_INCHES).toFixed(1)}" stud cavity; upgrade to 2x6 wet wall (5.5" cavity) or pipe chase.`,
     }
   }
 
@@ -711,6 +750,7 @@ export function computePipeFramingPenetrations(params: {
         for (const plate of plateHeights) {
           if (yMin <= plate.y && yMax >= plate.y) {
             const t = (plate.y - a[1]) / dy
+            if ((i === 1 ? t < 0 : t <= 1e-6) || t > 1) continue
             const px = a[0] + dx * t
             const pz = a[2] + dz * t
             const pu = (px - wall.start[0]) * wall.ux + (pz - wall.start[1]) * wall.uz
@@ -759,7 +799,7 @@ export function computePipeFramingPenetrations(params: {
         for (let studIdx = firstIdx; studIdx <= lastIdx; studIdx++) {
           const studU = studIdx * spacingM
           const t = (studU - ua) / du
-          if (t < 0 || t > 1) continue
+          if ((i === 1 ? t < 0 : t <= 1e-6) || t > 1) continue
           const py = a[1] + dy * t
           if (py <= 0.05 || py >= wall.heightM - 0.08) continue
           const px = a[0] + dx * t

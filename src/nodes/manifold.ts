@@ -51,16 +51,20 @@ function rotateManifoldLocal2D(
 export function getPlumbingManifoldPorts(node: PlumbingManifoldNode): NodePort[] {
   const [x, y, zPos] = node.position
   const rot = node.rotation ?? 0
+  const perSide = Math.max(4, Math.min(18, Math.ceil(node.portCount / 2)))
   if (node.manifoldKind === 'gas-csst') {
+    const cabinetH = Math.max(0.56, 0.24 + Math.min(8, node.portCount) * 0.052)
+    const [gx, gz] = rotateManifoldLocal2D(x, zPos, 0, 0.02, rot)
     return [
-      { id: 'gas-in', position: [x, y - 0.25, zPos], direction: [0, -1, 0], diameter: 0.75, system: 'gas' },
+      { id: 'gas-in', position: [gx, y - (cabinetH / 2 + 0.12), gz], direction: [0, -1, 0], diameter: 0.75, system: 'gas' },
     ]
   }
-  const [hx, hz] = rotateManifoldLocal2D(x, zPos, -0.085, 0, rot)
-  const [cx, cz] = rotateManifoldLocal2D(x, zPos, 0.085, 0, rot)
+  const cabinetH = Math.max(0.56, 0.22 + perSide * 0.048)
+  const [hx, hz] = rotateManifoldLocal2D(x, zPos, -0.085, 0.02, rot)
+  const [cx, cz] = rotateManifoldLocal2D(x, zPos, 0.085, 0.02, rot)
   return [
-    { id: 'hot-in', position: [hx, y - 0.32, hz], direction: [0, -1, 0], diameter: 0.75, system: 'water' },
-    { id: 'cold-in', position: [cx, y - 0.32, cz], direction: [0, -1, 0], diameter: 0.75, system: 'water' },
+    { id: 'hot-in', position: [hx, y - (cabinetH / 2 + 0.14), hz], direction: [0, -1, 0], diameter: 0.75, system: 'water' },
+    { id: 'cold-in', position: [cx, y - (cabinetH / 2 + 0.14), cz], direction: [0, -1, 0], diameter: 0.75, system: 'water' },
   ]
 }
 
@@ -88,7 +92,7 @@ export function buildPlumbingManifoldFloorplan(
   const selected = (view?.selected || view?.highlighted) ?? false
   const [cx, , cz] = node.position
   const rot = node.rotation ?? 0
-  const hw = 0.22
+  const hw = node.manifoldKind === 'gas-csst' ? 0.18 : 0.22
   const hd = 0.08
   const baseStroke = node.manifoldKind === 'gas-csst' ? '#eab308' : '#0284c7'
   const stroke = selected && view?.palette ? view.palette.selectedStroke : baseStroke

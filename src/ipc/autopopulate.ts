@@ -211,6 +211,10 @@ function inferFixtureKindFromPascalItem(node: SceneNodeLike): FixtureKind | null
   if (/vanity|lavatory|basin|bathroom.?sink|\bsink\b/.test(hay)) return 'lavatory'
   if (/dishwasher/.test(hay)) return 'dishwasher'
   if (/washing.?machine|clothes.?washer|\bwasher\b/.test(hay)) return 'clothes-washer'
+  if (/disposal|disposer/.test(hay)) return 'garbage-disposal'
+  if (/floor.?drain/.test(hay)) return 'floor-drain'
+  if (/grease.?(?:trap|interceptor)/.test(hay)) return 'grease-interceptor'
+  if (/hose.?bib|spigot|sillcock/.test(hay)) return 'hose-bibb'
   return null
 }
 
@@ -547,7 +551,7 @@ export function planPlumbingAutoPopulate(
   const nextPipeId = () => allocId('plumbpipe_auto', 'pipe')
 
   // 1. Discover placed Pascal fixtures (`item` / `cabinet`) first
-  const placedFixtures: Array<{ kind: FixtureKind; pos: Vec3; roomName: string; rot: number; wallId?: string }> = []
+  const placedFixtures: Array<{ kind: FixtureKind; pos: Vec3; roomName: string; roomId?: string; rot: number; wallId?: string }> = []
   for (const n of Object.values(nodes)) {
     if ((n.type !== 'item' && n.type !== 'cabinet') || !belongsToLevel(nodes, n, levelId)) continue
     const kind = inferFixtureKindFromPascalItem(n)
@@ -555,6 +559,7 @@ export function planPlumbingAutoPopulate(
     if (!Array.isArray(n.position) || n.position.length < 3) continue
     let rawPx = Number(n.position[0])
     let rawPz = Number(n.position[2])
+    if (!Number.isFinite(rawPx) || !Number.isFinite(rawPz)) continue
     const hostWall = typeof n.parentId === 'string' ? wallById.get(n.parentId) : undefined
     if (hostWall) {
       // Wall-parented Pascal items (e.g. wall-mounted showerheads / sinks) store wall-local [u, y, localZ].
@@ -595,13 +600,23 @@ export function planPlumbingAutoPopulate(
       kind,
       pos: [round2(px), spec.roughInHeightM, round2(pz)],
       roomName: room?.name ?? 'Main',
+      roomId: room?.id,
       rot,
       wallId: nearWall?.wall.id,
     })
   }
 
   // 2. Supplement wet rooms that lack placed Pascal items (or fallback residential core if empty scene)
-  const populatedRoomNames = new Set(placedFixtures.map((f) => f.roomName))
+  const existingKindsByRoomKey = new Map<string, FixtureKind[]>()
+  for (const pf of placedFixtures) {
+    const rk = pf.roomId ?? pf.roomName
+    let list = existingKindsByRoomKey.get(rk)
+    if (!list) {
+      list = []
+      existingKindsByRoomKey.set(rk, list)
+    }
+    list.push(pf.kind)
+  }
   const wetRooms = indoorRooms.filter((r) => defaultFixturesForRoom(r).length > 0)
 
   const targetWetRooms: RoomPolygon2D[] =
@@ -669,8 +684,9 @@ export function planPlumbingAutoPopulate(
 
   if (bonesMode !== 'import-only') {
     for (const room of targetWetRooms) {
-      if (populatedRoomNames.has(room.name) && bonesMode !== 'auto') continue
-      const existingInRoom = fixtures.filter((f) => f.roomName === room.name).map((f) => f.fixtureKind)
+      const existingInRoom = [
+        ...(existingKindsByRoomKey.get(room.id) ?? existingKindsByRoomKey.get(room.name) ?? []),
+      ]
       const defaults = defaultFixturesForRoom(room)
       const missing = defaults.filter((k) => {
         const idx = existingInRoom.indexOf(k)
@@ -690,6 +706,7 @@ export function planPlumbingAutoPopulate(
         const spec = FIXTURE_SPECS[kind]
         const wsfu = getFixtureWsfu(kind, occupancy)
         const allowUnderWindow = kind === 'kitchen-sink'
+        const minFixSepM = kind === 'garbage-disposal' ? 0.18 : 0.48
         let px = room.centroid[0]
         let pz = room.centroid[1]
         let chosenWall = nearWall?.wall
@@ -710,6 +727,13 @@ export function planPlumbingAutoPopulate(
           px = wall.start[0] + wall.ux * alongM + wall.nx * sign * inward
           pz = wall.start[1] + wall.uz * alongM + wall.nz * sign * inward
 
+          const hitsExistingFixture = (cx: number, cz: number): boolean =>
+            fixtures.some((f) => {
+              if (kind === 'garbage-disposal' && f.fixtureKind === 'kitchen-sink') return false
+              if (f.fixtureKind === 'garbage-disposal' && kind === 'kitchen-sink') return false
+              return Math.hypot(cx - f.position[0], cz - f.position[2]) < minFixSepM
+            })
+
           const isFixtureSpotBlocked = (
             w: WallSegment2D,
             candAlong: number,
@@ -718,14 +742,15 @@ export function planPlumbingAutoPopulate(
             pad: number,
             allowWin: boolean,
           ): boolean =>
+            hitsExistingFixture(cx, cz) ||
             hitsAnyObstacleXZ(cx, cz, pad) ||
             hitsWallOpening(w.id, candAlong, pad, allowWin) ||
             hitsAnyWallOpeningXZ(cx, cz, Math.min(0.2, pad), allowWin)
 
           // Keep vertical fixture risers & rough-ins strictly inside `room.polygon` and clear of ALL
-          // structural beams (floor girders AND door/window headers), columns, and wall openings (IRC R502.8 / R602).
+          // structural beams (floor girders AND door/window headers), columns, existing fixtures, and wall openings.
           const initialOutsideRoom = room.polygon.length >= 3 && !pointInPolygon2D(px, pz, room.polygon)
-          if (initialOutsideRoom || isFixtureSpotBlocked(wall, alongM, px, pz, 0.26, false)) {
+          if (initialOutsideRoom || isFixtureSpotBlocked(wall, alongM, px, pz, 0.26, allowUnderWindow)) {
             let foundClear = false
             const maxStep = Math.ceil(wall.lengthM / 0.25)
             // Pass 1: stay strictly inside room.polygon and clear of ALL obstacles + doors/windows on primary wall
@@ -736,7 +761,7 @@ export function planPlumbingAutoPopulate(
                 const cx = wall.start[0] + wall.ux * candAlong + wall.nx * sign * inward
                 const cz = wall.start[1] + wall.uz * candAlong + wall.nz * sign * inward
                 if (room.polygon.length >= 3 && !pointInPolygon2D(cx, cz, room.polygon)) continue
-                if (!isFixtureSpotBlocked(wall, candAlong, cx, cz, 0.26, false)) {
+                if (!isFixtureSpotBlocked(wall, candAlong, cx, cz, 0.26, allowUnderWindow)) {
                   alongM = candAlong
                   px = cx
                   pz = cz
@@ -787,14 +812,23 @@ export function planPlumbingAutoPopulate(
                 if (foundClear) break
               }
             }
-            // Pass 3: keep fixture inside room.polygon & off doorways, then nudge off any floor girder
+            // Pass 3: keep fixture inside room.polygon & off doorways, staggered by fixture index, then nudge off girders
             if (!foundClear) {
               if (
                 (room.polygon.length >= 3 && !pointInPolygon2D(px, pz, room.polygon)) ||
-                hitsWallOpening(wall.id, alongM, 0.24, allowUnderWindow)
+                hitsWallOpening(wall.id, alongM, 0.24, allowUnderWindow) ||
+                hitsExistingFixture(px, pz)
               ) {
-                px = room.centroid[0]
-                pz = room.centroid[1]
+                const angle = (i * Math.PI * 2) / Math.max(1, count)
+                const candX = room.centroid[0] + Math.cos(angle) * 0.45
+                const candZ = room.centroid[1] + Math.sin(angle) * 0.45
+                if (room.polygon.length < 3 || pointInPolygon2D(candX, candZ, room.polygon)) {
+                  px = candX
+                  pz = candZ
+                } else {
+                  px = room.centroid[0]
+                  pz = room.centroid[1]
+                }
               }
               const [nx, nz] = nudgeOffFloorGirder(px, pz, 0.22, undefined, room.polygon)
               px = nx
@@ -905,6 +939,7 @@ export function planPlumbingAutoPopulate(
           alongM: number,
           pad: number,
         ): boolean =>
+          !indoorRooms.some((r) => r.polygon.length >= 3 && pointInPolygon2D(x, z, r.polygon)) &&
           !hitsFloorBeamXZ(x, z, pad) &&
           !hitsFloorBeamXZ(x + 0.06, z, pad) &&
           !hitsAnyObstacleXZ(x, z, pad * 0.7) &&
@@ -951,18 +986,27 @@ export function planPlumbingAutoPopulate(
             }
           }
 
-          // Guaranteed wall-snapped fallback on the closest exterior wall segment
+          // Guaranteed wall-snapped fallback on the closest exterior wall segment (avoiding openings when possible)
           const firstWall = outerBand[0] ?? rankedWalls[0]!.wall
           const { outNx, outNz, rot } = resolveOutwardNormal(firstWall)
           const outOffset = Math.max(0.08, Math.min(0.14, firstWall.thicknessM / 2))
           const margin = Math.min(0.35, firstWall.lengthM * 0.25)
           const projAlong = (bounds.cx - firstWall.start[0]) * firstWall.ux + (targetZ - firstWall.start[1]) * firstWall.uz
-          const baseAlong = Math.max(margin, Math.min(firstWall.lengthM - margin, projAlong))
+          let fallbackAlong = Math.max(margin, Math.min(firstWall.lengthM - margin, projAlong))
+          if (hitsWallOpening(firstWall.id, fallbackAlong, 0.22, false)) {
+            for (const shift of [0.55, -0.55, 1.0, -1.0, 1.5, -1.5, 2.2, -2.2]) {
+              const cand = Math.max(margin, Math.min(firstWall.lengthM - margin, fallbackAlong + shift))
+              if (!hitsWallOpening(firstWall.id, cand, 0.22, false)) {
+                fallbackAlong = cand
+                break
+              }
+            }
+          }
           return {
             position: [
-              round2(firstWall.start[0] + firstWall.ux * baseAlong + outNx * outOffset),
+              round2(firstWall.start[0] + firstWall.ux * fallbackAlong + outNx * outOffset),
               hoseBibbSpec.roughInHeightM,
-              round2(firstWall.start[1] + firstWall.uz * baseAlong + outNz * outOffset),
+              round2(firstWall.start[1] + firstWall.uz * fallbackAlong + outNz * outOffset),
             ],
             rotation: rot,
             wallId: firstWall.id,
@@ -1121,6 +1165,8 @@ export function planPlumbingAutoPopulate(
       if (!pointInPolygon2D(cx, cz, room.polygon)) continue
       if (cx < bounds.minX + 0.2 || cx > bounds.maxX - 0.2 || cz < bounds.minZ + 0.2 || cz > bounds.maxZ - 0.2) continue
       const beamPenalty = hitsFloorBeamXZ(cx, cz, 0.35) ? -80 : 40
+      const obstaclePenalty = hitsAnyObstacleXZ(cx, cz, 0.32) ? -100 : 0
+      const openingPenalty = hitsAnyWallOpeningXZ(cx, cz, 0.42, false) ? -120 : 0
       const clear = minClearCrossTrade(cx, cz)
       const clearScore = clear >= 0 ? 60 + Math.min(1.5, clear) * 10 : clear * 60
       // Prefer exterior wall corners for short water-entry / condensate / flue runs
@@ -1130,7 +1176,7 @@ export function planPlumbingAutoPopulate(
         Math.abs(cz - bounds.minZ),
         Math.abs(bounds.maxZ - cz),
       )
-      const score = beamPenalty + clearScore - extDist * 2.5
+      const score = beamPenalty + obstaclePenalty + openingPenalty + clearScore - extDist * 2.5
       if (score > bestScore) {
         bestScore = score
         best = [cx, cz]
@@ -1157,17 +1203,44 @@ export function planPlumbingAutoPopulate(
     whPos = [cx, 0, cz]
   }
 
-  let waterEntryPos: Vec3 = [round2(bounds.minX + 0.15), 0.75, round2(whPos[2])]
+  // Snap West-side service entries (Main Water Shutoff / Gas Meter) onto the West exterior wall segment
+  // closest to whPos[2] so concave L/U footprints and collinear split walls stay on a real West wall span.
+  const westBandWalls = walls
+    .filter((w) => Math.abs(w.start[0] - w.end[0]) < 0.25 && Math.abs(w.end[1] - w.start[1]) >= 0.8)
+    .map((w) => ({
+      x: (w.start[0] + w.end[0]) / 2,
+      minZ: Math.min(w.start[1], w.end[1]),
+      maxZ: Math.max(w.start[1], w.end[1]),
+    }))
+    .filter((w) => Math.abs(w.x - bounds.minX) < 0.5)
+  const distToWestSpan = (z: number, w: { minZ: number; maxZ: number }) =>
+    z < w.minZ ? w.minZ - z : z > w.maxZ ? z - w.maxZ : 0
+  const westOuterWall =
+    westBandWalls.sort(
+      (a, b) =>
+        distToWestSpan(whPos[2], a) - distToWestSpan(whPos[2], b) ||
+        Math.abs(a.x - bounds.minX) - Math.abs(b.x - bounds.minX),
+    )[0] ?? null
+  const westMinZ = westOuterWall ? westOuterWall.minZ + 0.25 : bounds.minZ + 0.15
+  const westMaxZ = westOuterWall ? westOuterWall.maxZ - 0.25 : bounds.maxZ - 0.15
+  const clampWestZ = (z: number): number =>
+    round2(westMinZ <= westMaxZ ? Math.max(westMinZ, Math.min(westMaxZ, z)) : (westMinZ + westMaxZ) / 2)
+
+  let waterEntryPos: Vec3 = [round2((westOuterWall ? westOuterWall.x : bounds.minX) + 0.15), 0.75, clampWestZ(whPos[2])]
   if (emitMainShutoff) {
     if (bones?.waterEntryAnchor) {
       const resolved = resolveBonesAnchorPosition(nodes, bones.waterEntryAnchor, 0.75)
       if (resolved) {
-        waterEntryPos = [round2(resolved[0]), round2(resolved[1] || 0.75), round2(resolved[2])]
+        waterEntryPos = [
+          round2(resolved[0]),
+          round2(Number.isFinite(resolved[1]) ? resolved[1] : 0.75),
+          round2(resolved[2]),
+        ]
         bonesAnchorsUsed.push(`water-entry (${bones.waterEntryAnchor.nodeId})`)
       }
     } else {
       const [nx, nz] = nudgeOffFloorGirder(waterEntryPos[0], waterEntryPos[2], 0.35, mechNudgeShifts)
-      const [ex, ez] = clampToBoundsXZ(nx, nz, 0.15)
+      const [ex, ez] = clampToBoundsXZ(nx, westOuterWall ? clampWestZ(nz) : nz, 0.15)
       waterEntryPos = [ex, 0.75, ez]
     }
   }
@@ -1187,7 +1260,7 @@ export function planPlumbingAutoPopulate(
   const sewerMaxZ = eastOuterWall ? eastOuterWall.maxZ - 0.35 : bounds.maxZ - 0.35
   const sewerBaseZ = sewerMinZ <= sewerMaxZ ? Math.max(sewerMinZ, Math.min(sewerMaxZ, bounds.cz)) : bounds.cz
   let sewerExitZ = round2(sewerBaseZ)
-  if (isGroundStory && !bones?.sewerExitAnchor && hitsFloorBeamXZ(bounds.maxX, sewerExitZ, 0.35)) {
+  if (isGroundStory && !bones?.sewerExitAnchor && sewerMinZ <= sewerMaxZ && hitsFloorBeamXZ(bounds.maxX, sewerExitZ, 0.35)) {
     for (const shift of [0.65, -0.65, 1.15, -1.15, 1.75, -1.75]) {
       const cz = round2(Math.max(sewerMinZ, Math.min(sewerMaxZ, sewerBaseZ + shift)))
       if (!hitsFloorBeamXZ(bounds.maxX, cz, 0.35)) {
@@ -1329,14 +1402,14 @@ export function planPlumbingAutoPopulate(
   const manifoldPos: Vec3 = [manX, 1.35, manZ]
   if (supplyTopology === 'manifold') {
     manifoldId = nextManId()
-    const neededPorts = Math.max(12, Math.ceil((fixtures.length * 1.6) / 6) * 6)
+    const portCount = Math.min(36, Math.max(12, Math.ceil((fixtures.length * 1.6) / 6) * 6))
     manifolds.push({
       id: manifoldId,
-      name: `PEX Home-Run Manifold (${neededPorts}-Port)`,
+      name: `PEX Home-Run Manifold (${portCount}-Port)`,
       manifoldKind: 'pex-homerun',
       position: manifoldPos,
       rotation: 0,
-      portCount: Math.min(36, neededPorts),
+      portCount,
       supplyMaterial,
       coverRemoved: false,
     })
@@ -1362,12 +1435,14 @@ export function planPlumbingAutoPopulate(
 
   let coldRiserId: string | undefined
   let hotRiserId: string | undefined
+  let coldTrunkOrigin: Vec3 = [whPos[0] + 0.08, 1.45, whPos[2]]
+  let hotTrunkOrigin: Vec3 = [whPos[0] - 0.08, 1.45, whPos[2]]
 
   if (emitWaterHeater && whId) {
-    const coldSourcePos: Vec3 = emitMainShutoff ? waterEntryPos : [whPos[0], supplyPlaneY, whPos[2]]
+    const coldSourcePos: Vec3 = emitMainShutoff ? waterEntryPos : [whPos[0] + 0.1, supplyPlaneY, whPos[2]]
     const mainColdRoute = routePressurizedPipeRun({
       from: coldSourcePos,
-      to: [whPos[0], 1.55, whPos[2]],
+      to: [whPos[0] + 0.1, 1.55, whPos[2]],
       routingPlaneY: supplyPlaneY,
       nominalSize: mainColdSized.size,
       material: supplyMaterial,
@@ -1400,9 +1475,43 @@ export function planPlumbingAutoPopulate(
     })
 
     if (manifoldId) {
-      const whToManifoldHot = routePressurizedPipeRun({
+      // Cold Supply Header: Main Service Tee (WH cold side +0.1) -> PEX Manifold Cold Inlet (+0.085)
+      const mainToManifoldCold = routePressurizedPipeRun({
         from: [whPos[0] + 0.1, 1.55, whPos[2]],
-        to: [manifoldPos[0] - 0.12, manifoldPos[1], manifoldPos[2]],
+        to: [manifoldPos[0] + 0.085, manifoldPos[1], manifoldPos[2]],
+        routingPlaneY: 1.69,
+        nominalSize: mainColdSized.size,
+        material: supplyMaterial,
+        euclideanInCavity: false,
+        obstacles,
+        buildingBounds: bounds,
+        maxRoofYAt,
+        cavityContext,
+      })
+      pipeRuns.push({
+        id: nextPipeId(),
+        name: `${mainColdSized.size} Cold Header (Main -> PEX Manifold)`,
+        system: 'cold-water',
+        material: supplyMaterial,
+        nominalSize: mainColdSized.size,
+        path: mainToManifoldCold.path,
+        slopeInPerFt: 0,
+        dfuLoad: 0,
+        wsfuLoad: round2(totalWsfu),
+        gasBtuh: 0,
+        sourceNodeId: waterEntryId ?? whId,
+        targetNodeId: manifoldId,
+        hasCleanout: false,
+        hasSedimentTrap: false,
+        hasShutoffWithin6Ft: true,
+        isHorizontalSanTee: false,
+        isMainVentStack: false,
+      })
+
+      // Hot Supply Header: WH Hot Outlet Nipple (-0.1) -> PEX Manifold Hot Inlet (-0.085)
+      const whToManifoldHot = routePressurizedPipeRun({
+        from: [whPos[0] - 0.1, 1.55, whPos[2]],
+        to: [manifoldPos[0] - 0.085, manifoldPos[1], manifoldPos[2]],
         routingPlaneY: 1.65,
         nominalSize: hotMainSized.size,
         material: supplyMaterial,
@@ -1439,6 +1548,7 @@ export function planPlumbingAutoPopulate(
     const riserAnchorZ = manifoldId ? manifoldPos[2] : whPos[2]
     const riserTopY = manifoldId ? manifoldPos[1] : 1.45
     const [coldRiserX, coldRiserZ] = clampToBoundsXZ(riserAnchorX + 0.08, riserAnchorZ, 0.15)
+    coldTrunkOrigin = [coldRiserX, riserTopY, coldRiserZ]
     const coldRiserRoute = routePressurizedPipeRun({
       from: [coldRiserX, supplyPlaneY, coldRiserZ],
       to: [coldRiserX, riserTopY, coldRiserZ],
@@ -1473,6 +1583,7 @@ export function planPlumbingAutoPopulate(
 
     if (totalHotWsfu > 0) {
       const [hotRiserX, hotRiserZ] = clampToBoundsXZ(riserAnchorX - 0.08, riserAnchorZ, 0.15)
+      hotTrunkOrigin = [hotRiserX, riserTopY, hotRiserZ]
       const hotRiserRoute = routePressurizedPipeRun({
         from: [hotRiserX, supplyPlaneY + 0.04, hotRiserZ],
         to: [hotRiserX, riserTopY, hotRiserZ],
@@ -1549,7 +1660,7 @@ export function planPlumbingAutoPopulate(
       const spineEndZ = round2(furthestFix.position[2])
 
       const coldTrunkRoute = routePressurizedPipeRun({
-        from: [whPos[0] + 0.08, 1.45, whPos[2]],
+        from: coldTrunkOrigin,
         to: [spineEndX, supplyPlaneY, spineEndZ],
         routingPlaneY: supplyPlaneY,
         nominalSize: mainColdSized.size,
@@ -1573,7 +1684,7 @@ export function planPlumbingAutoPopulate(
         dfuLoad: 0,
         wsfuLoad: round2(totalWsfu),
         gasBtuh: 0,
-        sourceNodeId: whId ?? coldRiserId,
+        sourceNodeId: waterEntryId ?? coldRiserId ?? whId,
         hasCleanout: false,
         hasSedimentTrap: false,
         hasShutoffWithin6Ft: true,
@@ -1583,7 +1694,7 @@ export function planPlumbingAutoPopulate(
 
       if (totalHotWsfu > 0) {
         const hotTrunkRoute = routePressurizedPipeRun({
-          from: [whPos[0] - 0.08, 1.45, whPos[2]],
+          from: hotTrunkOrigin,
           to: [spineEndX, supplyPlaneY + 0.04, spineEndZ],
           routingPlaneY: supplyPlaneY + 0.04,
           nominalSize: hotMainSized.size,
@@ -1816,7 +1927,7 @@ export function planPlumbingAutoPopulate(
       }
       if (!cleared) {
         const nudged = nudgeOffFloorGirder(stackPt[0], stackPt[1], 0.35, mechNudgeShifts)
-        stackPt = nudged
+        stackPt = clampToBoundsXZ(nudged[0], nudged[1], 0.15)
         stackWallId = undefined
       }
     }
@@ -2107,8 +2218,12 @@ export function planPlumbingAutoPopulate(
   // 7. Optional Hot Water Recirculation Return Loop (for long hot runs > 40 ft or when requested)
   if (includeHotRecirc && emitWaterHeater && furthestHotFixture) {
     const recircId = nextEqId()
-    const rawRecircX = whPos[0] - 0.35 >= bounds.minX + 0.15 ? whPos[0] - 0.35 : whPos[0] + mechDirX * 0.35
-    const rawRecircZ = whPos[0] - 0.35 >= bounds.minX + 0.15 ? whPos[2] : whPos[2] + mechDirZ * 0.35
+    const canPlaceLeft = whPos[0] - 0.35 >= bounds.minX + 0.15
+    // Offset orthogonally from expansion tank (mechDir * 0.35) when left side is blocked
+    const orthoX = mechDirZ !== 0 ? -mechDirZ : 0
+    const orthoZ = mechDirX !== 0 ? mechDirX : 1
+    const rawRecircX = canPlaceLeft ? whPos[0] - 0.35 : whPos[0] + orthoX * 0.35
+    const rawRecircZ = canPlaceLeft ? whPos[2] : whPos[2] + orthoZ * 0.35
     const [recX, recZ] = clampToBoundsXZ(rawRecircX, rawRecircZ, 0.15)
     const recircPos: Vec3 = [recX, 1.25, recZ]
     equipment.push({
@@ -2164,9 +2279,9 @@ export function planPlumbingAutoPopulate(
     let gasSourcePos: Vec3 = [whPos[0], supplyPlaneY - 0.06, whPos[2]]
     let gasSourceId: string | undefined
     if (isGroundStory) {
-      const rawGasMeterZ = whPos[2] + 0.8 <= bounds.maxZ - 0.15 ? whPos[2] + 0.8 : whPos[2] - 0.8
-      const [, gasMeterZ] = clampToBoundsXZ(bounds.minX, rawGasMeterZ, 0.15)
-      gasSourcePos = [round2(bounds.minX - 0.15), 0.9, gasMeterZ]
+      const rawGasMeterZ = whPos[2] + 0.8 <= westMaxZ ? whPos[2] + 0.8 : whPos[2] - 0.8
+      const gasMeterZ = clampWestZ(rawGasMeterZ)
+      gasSourcePos = [round2((westOuterWall ? westOuterWall.x : bounds.minX) - 0.15), 0.9, gasMeterZ]
       gasSourceId = nextEqId()
       const totalGasBtuh = gasTargets.reduce((sum, t) => sum + t.btuh, 0)
       equipment.push({

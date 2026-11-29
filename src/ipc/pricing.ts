@@ -8,11 +8,13 @@ import { type PlumbingSchedule, buildPlumbingSchedule } from './schedule'
 import {
   type CodeEdition,
   type EquipmentKind,
+  FIXTURE_SPECS,
   type FixtureKind,
   type ManifoldKind,
   type OccupancyType,
   type PipeMaterial,
   type PipeNominalSize,
+  csvEscape,
   round2,
 } from './tables'
 
@@ -22,6 +24,7 @@ export type PlumbingPricingOptions = {
   salesTaxPct?: number
   codeEdition?: CodeEdition
   occupancy?: OccupancyType
+  supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc'
   /** Optional precomputed schedule to avoid redundant scene scans. */
   schedule?: PlumbingSchedule
 }
@@ -234,13 +237,23 @@ export function buildPlumbingBom(
   options: PlumbingPricingOptions = {},
 ): PlumbingBomResult {
   const {
-    laborRateUsd = 115,
-    materialMarkupPct = 0,
-    salesTaxPct = 0,
+    laborRateUsd: rawLaborRateUsd = 115,
+    materialMarkupPct: rawMaterialMarkupPct = 0,
+    salesTaxPct: rawSalesTaxPct = 0,
     codeEdition = 'IPC-2021',
     occupancy = 'residential',
+    supplyMaterial,
   } = options
-  const schedule = options.schedule ?? buildPlumbingSchedule(nodes, { codeEdition, occupancy })
+  const laborRateUsd = Number.isFinite(rawLaborRateUsd) ? Math.max(0, rawLaborRateUsd) : 115
+  const materialMarkupPct = Number.isFinite(rawMaterialMarkupPct) ? Math.max(0, rawMaterialMarkupPct) : 0
+  const salesTaxPct = Number.isFinite(rawSalesTaxPct) ? Math.max(0, rawSalesTaxPct) : 0
+  const schedule =
+    options.schedule ??
+    buildPlumbingSchedule(nodes, {
+      codeEdition,
+      occupancy,
+      ...(supplyMaterial ? { supplyMaterial } : {}),
+    })
   const all = Object.values(nodes)
   const lines: PlumbingBomLine[] = []
 
@@ -309,6 +322,7 @@ export function buildPlumbingBom(
   let totalSupplyFt = 0
   for (const row of schedule.pipeSummary) {
     const billedFt = row.totalLengthFt * 1.1
+    if (billedFt <= 0) continue
     totalPipeFt += billedFt
     if (row.system === 'dwv-drain' || row.system === 'dwv-vent') totalDwvFt += billedFt
     if (row.system === 'cold-water' || row.system === 'hot-water' || row.system === 'hot-recirc') {
@@ -333,7 +347,9 @@ export function buildPlumbingBom(
   const hasDwvScope = totalDwvFt > 0 || dwvFixtureCount > 0
   const hasSupplyScope = totalSupplyFt > 0 || supplyFixtureCount > 0
   if (fixTotal > 0 || totalPipeFt > 0) {
-    const pTraps = all.filter((n) => n.type === 'plumbing:fixture' && n.hasPTrap !== false && n.drainSize).length
+    const pTraps = schedule.fixtures.filter(
+      (f) => FIXTURE_SPECS[f.fixtureKind]?.needsPTrap && nodes[f.nodeId]?.hasPTrap !== false,
+    ).length
     const cleanouts = hasDwvScope
       ? Math.max(2, all.filter((n) => n.type === 'plumbing:pipe-run' && n.hasCleanout).length)
       : 0
@@ -383,11 +399,6 @@ export function buildPlumbingBom(
   }
 }
 
-function csvEscape(v: string | number): string {
-  const s = String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
 export function formatPlumbingBomCsv(bom: PlumbingBomResult): string {
   const header = ['Category', 'Item', 'Unit', 'Qty', 'Unit Material ($)', 'Material ($)', 'Labor (hrs)', 'Labor ($)', 'Total ($)']
   const rows = bom.lines.map((l) =>
@@ -413,6 +424,6 @@ export function formatPlumbingBomCsv(bom: PlumbingBomResult): string {
     rows.push(['Summary', 'Sales Tax', '', '', '', bom.taxUsd.toFixed(2), '', '', bom.taxUsd.toFixed(2)].join(','))
   }
   rows.push(['Summary', 'Labor Subtotal', '', '', '', '', bom.totalLaborHours.toFixed(2), bom.subtotalLaborUsd.toFixed(2), bom.subtotalLaborUsd.toFixed(2)].join(','))
-  rows.push(['Summary', 'Grand Total', '', '', '', (bom.subtotalMaterialUsd + bom.markupUsd + bom.taxUsd).toFixed(2), bom.totalLaborHours.toFixed(2), bom.subtotalLaborUsd.toFixed(2), bom.grandTotalUsd.toFixed(2)].join(','))
+  rows.push(['Summary', 'Grand Total', '', '', '', round2(bom.subtotalMaterialUsd + bom.markupUsd + bom.taxUsd).toFixed(2), bom.totalLaborHours.toFixed(2), bom.subtotalLaborUsd.toFixed(2), bom.grandTotalUsd.toFixed(2)].join(','))
   return [header.join(','), ...rows].join('\n')
 }

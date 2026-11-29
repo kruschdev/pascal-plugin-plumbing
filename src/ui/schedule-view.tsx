@@ -6,7 +6,7 @@
  */
 
 import { useScene, useViewer } from '@pascal-app/editor'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ManifoldPortAssignment } from '../cad/manifold-interior'
 import { auditScenePlumbing } from '../ipc/audit'
 import {
@@ -20,9 +20,15 @@ import {
 import { buildPlumbingBom, formatPlumbingBomCsv } from '../ipc/pricing'
 import { extractWallSegments } from '../ipc/routing'
 import { buildPlumbingSchedule, formatPlumbingScheduleCsv } from '../ipc/schedule'
-import type { ManifoldKind, PipeMaterial, PipeNominalSize } from '../ipc/tables'
+import { METERS_TO_INCHES, type ManifoldKind, type PipeMaterial, type PipeNominalSize } from '../ipc/tables'
 import ManifoldCutawayView from './manifold-cutaway-view'
 import { type PlumbingScheduleTab, usePlumbingUi } from './store'
+
+function clampNumericInput(raw: string, max: number): number {
+  const v = Number(raw)
+  if (!Number.isFinite(v)) return 0
+  return Math.max(0, Math.min(max, v))
+}
 
 export default function PlumbingScheduleView() {
   const nodes = useScene((s) => s.nodes)
@@ -43,8 +49,32 @@ export default function PlumbingScheduleView() {
   const [materialMarkupPct, setMaterialMarkupPct] = useState(0)
   const [salesTaxPct, setSalesTaxPct] = useState(0)
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null)
+  const [copiedIsError, setCopiedIsError] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
+  const copyReqIdRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
+  const codePrefix = codeEdition.startsWith('UPC') ? 'UPC' : 'IPC'
+
+  const selectNodesWithLevel = (ids: string[]) => {
+    if (ids.length === 0) return
+    const firstNode = record[ids[0]!]
+    const targetLevelId = firstNode ? resolveNodeLevelId(record, firstNode) : null
+    setSelection({
+      ...(targetLevelId ? { levelId: targetLevelId as never } : {}),
+      selectedIds: ids as never,
+    })
+  }
+
   const schedule = useMemo(
     () => buildPlumbingSchedule(record, { codeEdition, occupancy, supplyMaterial }),
     [record, codeEdition, occupancy, supplyMaterial],
@@ -58,22 +88,34 @@ export default function PlumbingScheduleView() {
       buildPlumbingBom(record, {
         codeEdition,
         occupancy,
+        supplyMaterial,
         laborRateUsd,
         materialMarkupPct,
         salesTaxPct,
         schedule,
       }),
-    [record, codeEdition, occupancy, laborRateUsd, materialMarkupPct, salesTaxPct, schedule],
+    [record, codeEdition, occupancy, supplyMaterial, laborRateUsd, materialMarkupPct, salesTaxPct, schedule],
   )
 
   const penetrations = useMemo<FramingPenetration[]>(() => {
     if (activeTab !== 'penetrations') return []
     const out: FramingPenetration[] = []
+    const wallsByLevel = new Map<string, ReturnType<typeof extractWallSegments>>()
+    const bonesByLevel = new Map<string, ReturnType<typeof extractBonesPlumbingContext>>()
     for (const n of Object.values(record)) {
       if (n.type !== 'plumbing:pipe-run' || !Array.isArray(n.path)) continue
       const lvlId = resolveNodeLevelId(record, n)
-      const walls = extractWallSegments(record, lvlId)
-      const bones = extractBonesPlumbingContext(record, lvlId)
+      const cacheKey = lvlId ?? '__root__'
+      let walls = wallsByLevel.get(cacheKey)
+      if (!walls) {
+        walls = extractWallSegments(record, lvlId)
+        wallsByLevel.set(cacheKey, walls)
+      }
+      let bones = bonesByLevel.get(cacheKey)
+      if (!bones) {
+        bones = extractBonesPlumbingContext(record, lvlId)
+        bonesByLevel.set(cacheKey, bones)
+      }
       out.push(
         ...computePipeFramingPenetrations({
           pipeRunId: n.id,
@@ -98,11 +140,14 @@ export default function PlumbingScheduleView() {
   )
   const activeManifoldPorts = useMemo<ManifoldPortAssignment[]>(() => {
     if (!activeManifold || activeTab !== 'manifold') return []
-    const connectedRuns = Object.values(record).filter(
-      (n) =>
-        n.type === 'plumbing:pipe-run' &&
-        (n.sourceNodeId === activeManifold.id || n.targetNodeId === activeManifold.id),
-    )
+    const isGasManifold = activeManifold.manifoldKind === 'gas-csst'
+    // Include only outgoing branch circuits fed from this manifold (never incoming main headers targeting it)
+    const connectedRuns = Object.values(record).filter((n) => {
+      if (n.type !== 'plumbing:pipe-run' || n.sourceNodeId !== activeManifold.id) return false
+      const sys = String(n.system ?? '')
+      if (isGasManifold) return sys === 'fuel-gas'
+      return sys === 'cold-water' || sys === 'hot-water' || sys === 'hot-recirc'
+    })
     const ports: ManifoldPortAssignment[] = []
     let hotIdx = 0
     let coldIdx = 0
@@ -123,16 +168,39 @@ export default function PlumbingScheduleView() {
     return ports
   }, [record, activeManifold, activeTab])
 
-  const copyCsv = (label: string, csv: string) => {
-    navigator.clipboard?.writeText(csv).catch(() => {})
-    setCopiedMsg(`Copied ${label} CSV`)
-    setTimeout(() => setCopiedMsg(null), 2000)
+  const copyCsv = async (label: string, csv: string) => {
+    const reqId = ++copyReqIdRef.current
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+    if (!navigator.clipboard?.writeText) {
+      setCopiedIsError(true)
+      setCopiedMsg(`Clipboard unavailable for ${label} CSV`)
+    } else {
+      try {
+        await navigator.clipboard.writeText(csv)
+        if (!mountedRef.current || reqId !== copyReqIdRef.current) return
+        setCopiedIsError(false)
+        setCopiedMsg(`Copied ${label} CSV`)
+      } catch {
+        if (!mountedRef.current || reqId !== copyReqIdRef.current) return
+        setCopiedIsError(true)
+        setCopiedMsg(`Failed to copy ${label} CSV`)
+      }
+    }
+    if (!mountedRef.current || reqId !== copyReqIdRef.current) return
+    copyTimerRef.current = setTimeout(() => {
+      if (!mountedRef.current) return
+      setCopiedMsg(null)
+      copyTimerRef.current = null
+    }, 2000)
   }
 
   const tabs: ReadonlyArray<[PlumbingScheduleTab, string]> = [
     ['fixtures', `Fixtures (${schedule.fixtures.length})`],
     ['loads', 'Loads & Power'],
-    ['audit', `IPC Audit (${audit.errorCount}/${audit.warningCount})`],
+    ['audit', `${codePrefix} Audit (${audit.errorCount}/${audit.warningCount})`],
     ['penetrations', activeTab === 'penetrations' ? `Drill List (${penetrations.length})` : 'Drill List'],
     ['bom', `BOM ($${Math.round(bom.grandTotalUsd).toLocaleString()})`],
     ['manifold', '3D Manifold Cutaway'],
@@ -148,7 +216,9 @@ export default function PlumbingScheduleView() {
             {schedule.loads.recommendedBuildingDrain} · Vent Stack {schedule.loads.recommendedVentStack}
           </div>
         </div>
-        {copiedMsg && <span style={{ color: '#22c55e', fontSize: 11 }}>{copiedMsg}</span>}
+        {copiedMsg && (
+          <span style={{ color: copiedIsError ? '#ef4444' : '#22c55e', fontSize: 11 }}>{copiedMsg}</span>
+        )}
       </div>
 
       {/* Tabs */}
@@ -195,7 +265,7 @@ export default function PlumbingScheduleView() {
             </thead>
             <tbody>
               {schedule.fixtures.map((f) => (
-                <tr key={f.nodeId} onClick={() => setSelection({ selectedIds: [f.nodeId] })} style={{ cursor: 'pointer' }}>
+                <tr key={f.nodeId} onClick={() => selectNodesWithLevel([f.nodeId])} style={{ cursor: 'pointer' }}>
                   <td style={tdStyle}>{f.name}</td>
                   <td style={tdStyle}>{f.roomName}</td>
                   <td style={tdStyle}>{f.dfu}</td>
@@ -232,7 +302,7 @@ export default function PlumbingScheduleView() {
             </thead>
             <tbody>
               {schedule.electricalCoordination.map((c) => (
-                <tr key={c.sourceNodeId} onClick={() => setSelection({ selectedIds: [c.sourceNodeId] })} style={{ cursor: 'pointer' }}>
+                <tr key={c.sourceNodeId} onClick={() => selectNodesWithLevel([c.sourceNodeId])} style={{ cursor: 'pointer' }}>
                   <td style={tdStyle}>{c.label}</td>
                   <td style={tdStyle}>{c.voltage}V {c.poles}P {c.breakerAmps}A</td>
                   <td style={tdStyle}>{c.loadVa} VA</td>
@@ -258,7 +328,7 @@ export default function PlumbingScheduleView() {
           {audit.findings.map((f) => (
             <div
               key={f.id}
-              onClick={() => f.nodeIds.length > 0 && setSelection({ selectedIds: f.nodeIds })}
+              onClick={() => f.nodeIds.length > 0 && selectNodesWithLevel(f.nodeIds)}
               style={{
                 padding: 10,
                 borderRadius: 8,
@@ -297,9 +367,9 @@ export default function PlumbingScheduleView() {
             </thead>
             <tbody>
               {penetrations.map((p) => (
-                <tr key={p.id} onClick={() => setSelection({ selectedIds: [p.pipeRunId] })} style={{ cursor: 'pointer' }}>
+                <tr key={p.id} onClick={() => selectNodesWithLevel([p.pipeRunId])} style={{ cursor: 'pointer' }}>
                   <td style={tdStyle}>{p.memberLabel}</td>
-                  <td style={tdStyle}>{Math.round(p.position[1] * 39.37)}&quot;</td>
+                  <td style={tdStyle}>{Math.round(p.position[1] * METERS_TO_INCHES)}&quot;</td>
                   <td style={tdStyle}>{p.pipeSize} {p.material}</td>
                   <td style={tdStyle}><strong>{p.holeSawIn}&quot;</strong></td>
                   <td style={tdStyle}>{p.borePctOfStud}%</td>
@@ -323,8 +393,9 @@ export default function PlumbingScheduleView() {
               <input
                 type="number"
                 min={0}
+                max={1000}
                 value={laborRateUsd}
-                onChange={(e) => setLaborRateUsd(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => setLaborRateUsd(clampNumericInput(e.target.value, 1000))}
                 style={numInputStyle}
               />
             </label>
@@ -333,8 +404,9 @@ export default function PlumbingScheduleView() {
               <input
                 type="number"
                 min={0}
+                max={500}
                 value={materialMarkupPct}
-                onChange={(e) => setMaterialMarkupPct(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => setMaterialMarkupPct(clampNumericInput(e.target.value, 500))}
                 style={numInputStyle}
               />
             </label>
@@ -343,8 +415,9 @@ export default function PlumbingScheduleView() {
               <input
                 type="number"
                 min={0}
+                max={50}
                 value={salesTaxPct}
-                onChange={(e) => setSalesTaxPct(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => setSalesTaxPct(clampNumericInput(e.target.value, 50))}
                 style={numInputStyle}
               />
             </label>
