@@ -50,6 +50,9 @@ export type FixtureScheduleRow = {
   ventSize: PipeNominalSize | null
   supplySize: PipeNominalSize | null
   roughInHeightIn: number
+  catalogSku?: string
+  furnishingSourceId?: string
+  roughInOnly?: boolean
 }
 
 export type PipeSystemSummaryRow = {
@@ -383,6 +386,11 @@ export function buildPlumbingSchedule(
       ventSize: (n.ventSize as PipeNominalSize | null | undefined) ?? spec.minVentIn,
       supplySize: (n.supplySize as PipeNominalSize | null | undefined) ?? spec.supplySizeIn,
       roughInHeightIn: Math.round(spec.roughInHeightM * METERS_TO_INCHES),
+      ...(typeof n.catalogSku === 'string' && n.catalogSku ? { catalogSku: n.catalogSku } : {}),
+      ...(typeof n.furnishingSourceId === 'string' && n.furnishingSourceId
+        ? { furnishingSourceId: n.furnishingSourceId }
+        : {}),
+      ...(n.roughInOnly === true ? { roughInOnly: true } : {}),
     })
   }
 
@@ -392,8 +400,23 @@ export function buildPlumbingSchedule(
   let longestGasFt = 0
   let applianceGasBtuh = 0
   let maxPipeGasBtuh = 0
+  const countedGasTargetIds = new Set<string>()
+  const countedExternalColdTargetIds = new Set<string>()
   let hasCsstGas = false
   let detectedWhFuel: 'gas' | 'electric' | 'hpwh' | 'tankless-gas' | undefined
+
+  // First collect equipment/HVAC gas loads so fuel-gas pipes targeting them are never double-counted
+  for (const n of all) {
+    if (
+      ((n.type === 'plumbing:equipment' && n.equipmentKind !== 'gas-meter') ||
+        n.type === 'hvac:equipment') &&
+      typeof n.gasBtuh === 'number' &&
+      n.gasBtuh > 0
+    ) {
+      applianceGasBtuh += n.gasBtuh
+      countedGasTargetIds.add(n.id)
+    }
+  }
 
   for (const n of all) {
     if (n.type === 'plumbing:manifold' && n.manifoldKind === 'gas-csst') {
@@ -405,22 +428,29 @@ export function buildPlumbingSchedule(
       else if (n.equipmentKind === 'water-heater-tankless-gas') detectedWhFuel = 'tankless-gas'
       else if (n.equipmentKind === 'water-heater-tank-gas') detectedWhFuel = 'gas'
     }
-    // Exclude supply-source gas-meter from appliance demand summation so totalGasBtuh is never doubled.
-    // Also ingest `hvac:equipment` gas furnaces (zero-coupling cross-trade IFGC gas demand).
-    if (
-      ((n.type === 'plumbing:equipment' && n.equipmentKind !== 'gas-meter') ||
-        n.type === 'hvac:equipment') &&
-      typeof n.gasBtuh === 'number' &&
-      n.gasBtuh > 0
-    ) {
-      applianceGasBtuh += n.gasBtuh
-    }
     if (n.type !== 'plumbing:pipe-run') continue
     const system = (n.system as PlumbingSystem) || 'cold-water'
     const material = (n.material as PipeMaterial) || 'pex-a'
     const nominalSize = (n.nominalSize as PipeNominalSize) || '1/2"'
     const path = Array.isArray(n.path) ? (n.path as ReadonlyArray<readonly [number, number, number]>) : []
     const lengthFt = polylineLengthM(path) * METERS_TO_FEET
+
+    // Include auxiliary cold-water branch loads targeting external catalog/furnishing appliances (e.g. fridge ice makers)
+    if (
+      system === 'cold-water' &&
+      typeof n.targetNodeId === 'string' &&
+      n.targetNodeId &&
+      !countedExternalColdTargetIds.has(n.targetNodeId) &&
+      typeof n.wsfuLoad === 'number' &&
+      n.wsfuLoad > 0
+    ) {
+      const targetNode = nodes[n.targetNodeId]
+      if (targetNode && !targetNode.type.startsWith('plumbing:')) {
+        countedExternalColdTargetIds.add(n.targetNodeId)
+        totalWsfuCold += n.wsfuLoad
+        totalWsfu += n.wsfuLoad
+      }
+    }
 
     if (
       (system === 'cold-water' || system === 'hot-water') &&
@@ -436,8 +466,12 @@ export function buildPlumbingSchedule(
     if (system === 'fuel-gas') {
       longestGasFt = Math.max(longestGasFt, lengthFt)
       if (material === 'csst') hasCsstGas = true
-      if (typeof n.gasBtuh === 'number' && n.gasBtuh > maxPipeGasBtuh) {
-        maxPipeGasBtuh = n.gasBtuh
+      if (typeof n.gasBtuh === 'number' && n.gasBtuh > 0) {
+        if (n.gasBtuh > maxPipeGasBtuh) maxPipeGasBtuh = n.gasBtuh
+        if (typeof n.targetNodeId === 'string' && n.targetNodeId && !countedGasTargetIds.has(n.targetNodeId)) {
+          countedGasTargetIds.add(n.targetNodeId)
+          applianceGasBtuh += n.gasBtuh
+        }
       }
     }
 

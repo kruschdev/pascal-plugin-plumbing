@@ -6,25 +6,25 @@ Ready-to-share narrated walkthrough video, high-resolution screenshots, 3D CAD c
 
 | Asset | Resolution / Format | Best Use |
 |---|---|---|
-| [`assets/social-preview.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/social-preview.png) | `1280 x 640` PNG | GitHub Social Preview, OpenGraph card, LinkedIn/X link banner |
-| [`assets/demo-walkthrough.mp4`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.mp4) | `1280 x 720` H.264 MP4 (`72.2s`, narrated AAC + `+faststart`) | X video post, LinkedIn native video, YouTube, GitHub Release |
-| [`assets/demo-walkthrough.gif`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.gif) | `640px` palette-optimized GIF | README preview, Reddit, Discord, Slack |
-| [`assets/demo-3d-plumbing-routing.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-3d-plumbing-routing.png) | `1440 x 810` PNG | Live Pascal Editor X-Ray Plumbing view showing Mechanical Room core, Red/Blue PEX home-runs, Orange Recirc, Gold Gas, Green 3" vents, and uniform `1/4"/ft` sloped ABS DWV drains dropping to the 3" building drain out below grade |
-| [`assets/demo-manifold-cutaway.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-manifold-cutaway.png) | `1920 x 760` PNG | 4-panel 3D PEX Manifold & 2x6 Wet-Wall Cutaway showcase (Wet-Wall & 3" Stack Cutaway, Zoom Ball Valves & Nail Plates, 24-Port Steel Enclosure Closed, 8-Port CSST Gas Manifold) |
-| [`assets/demo-plumbing-schedule.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-plumbing-schedule.png) | `1440 x 810` PNG | Live split-pane 3D house + populated Plumbing Engineering Schedule (`IPC-2021`) |
-| [`assets/cad-material-catalog.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/cad-material-catalog.png) | `1680 x 2560` PNG | Complete 47-model clean-room MIT Plumbing CAD catalog contact sheet (5x10 studio grid) |
-| [`docs/WALKTHROUGH-SCRIPT.md`](./WALKTHROUGH-SCRIPT.md) | Markdown Beat Sheet | Timed ~60-second chapter-by-chapter narration script & TTS input text |
+| [`assets/social-preview.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/social-preview.png) | `1280 x 640` PNG | GitHub Social Preview, OpenGraph card, LinkedIn/X link banner |
+| [`assets/demo-walkthrough.mp4`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.mp4) | `1280 x 720` H.264 MP4 (`89.5s`, narrated AAC + `+faststart`) | X video post, LinkedIn native video, YouTube, GitHub Release |
+| [`assets/demo-walkthrough.gif`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.gif) | `640px` palette-optimized GIF | README preview, Reddit, Discord, Slack |
+| [`assets/demo-3d-plumbing-routing.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-3d-plumbing-routing.png) | `1440 x 810` PNG | Live Pascal Editor X-Ray Plumbing view on furnished Ranch showing Mechanical Room core, Red/Blue PEX home-runs, Cold Ice-Maker line, Orange Recirc, Gold Gas, Green 3" vents, and uniform `1/4"/ft` sloped ABS DWV drains dropping to the 3" building drain out below grade |
+| [`assets/demo-manifold-cutaway.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-manifold-cutaway.png) | `1920 x 760` PNG | 4-panel 3D PEX Manifold & 2x6 Wet-Wall Cutaway showcase (Wet-Wall & 3" Stack Cutaway, Zoom Ball Valves & Nail Plates, 24-Port Steel Enclosure Closed, 8-Port CSST Gas Manifold) |
+| [`assets/demo-plumbing-schedule.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-plumbing-schedule.png) | `1440 x 810` PNG | Live split-pane 3D house + populated Plumbing Engineering Schedule (`IPC-2021`) with linked real-world Catalog SKUs |
+| [`assets/cad-material-catalog.png`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/cad-material-catalog.png) | `1680 x 2560` PNG | Complete 47-model clean-room MIT Plumbing CAD catalog contact sheet (5x10 studio grid) |
+| [`docs/WALKTHROUGH-SCRIPT.md`](./WALKTHROUGH-SCRIPT.md) | Markdown Beat Sheet | Timed ~90-second (`89.5s`) chapter-by-chapter narration script & TTS input text |
 | [`scripts/add-voiceover.sh`](../scripts/add-voiceover.sh) | Bash (`gemini-api tts` + `ffmpeg`) | One-command Gemini TTS synthesis (`gemini-3.8-flash-tts`) and AAC muxing into `assets/demo-walkthrough-narrated.mp4` |
 
 ## Project Facts (Quick Reference)
 
 - **Repository**: `https://github.com/kruschdev/pascal-plugin-plumbing`
-- **Package Name**: `@kruschdev/pascal-plugin-plumbing` (`v0.1.0`)
+- **npm Package**: `https://www.npmjs.com/package/@kruschdev/pascal-plugin-plumbing` (`@kruschdev/pascal-plugin-plumbing@0.2.1`)
 - **License**: MIT (clean-room procedural Three.js geometry, zero third-party meshes)
 - **Host Compatibility**: Pascal Editor Plugin API v1 (`E-014`, `E-016`, `E-017`), zero upstream core changes required
 - **3D CAD Library**: 47 exported binary `.glb` models + 47 studio thumbnails across 6 categories (Water Heaters & Mechanical Equipment, PEX & Fuel-Gas Manifolds, Residential & Commercial Fixtures, DWV Fittings & Cleanouts, Supply & Fuel-Gas Valves, Pipe Runs & Cutaway Assemblies)
-- **Live Editor Placement**: 33 live placeable kinds (`12` mechanical equipment units, `3` manifolds, `18` residential and commercial fixtures) with 2D floorplan symbols, snapping ports, IPC/UPC/IFGC/IRC auditing, and 2026 supply-house BOM pricing
-- **Verification**: 47/47 deterministic IPC/UPC/IFGC/IRC, Bones framing penetration, Priority #1 `structural:*` interop, cross-trade `electrical:*` / `hvac:*` coordination, CAD, and boundary tests (`693` assertions), `tsc --noEmit` clean, 5/5 entrypoint boundary gates, compiled Node 22 ESM + Bun `dist/` build
+- **Live Editor Placement & Furnishings Interop**: 33 live placeable kinds (`12` mechanical equipment units, `3` manifolds, `18` residential and commercial fixtures) with auto-connect pipe routing on placement, incremental **Sync Furnishings & Route Pipes**, full real-world `catalog:sku-item` / `furnishings:*` detection (toilets, single/double vanities, kitchen sinks, tubs, showers, washers, dryers, gas ranges, French-door refrigerators, water heaters, and PEX manifolds) with zero-Z-fighting `roughInOnly` stub-out assemblies, 2D floorplan symbols, IPC/UPC/IFGC/IRC auditing, and 2026 supply-house BOM pricing
+- **Verification**: 93/93 deterministic IPC/UPC/IFGC/IRC, Furnishings & Catalog SKU interop, Bones framing penetration, Priority #1 `structural:*` interop, cross-trade `electrical:*` / `hvac:*` coordination, CAD, and boundary tests (`3,025` assertions across 19 files), `tsc --noEmit` clean, 5/5 entrypoint boundary gates, compiled Node 22 ESM + Bun `dist/` build, and `245/246` zero-error real public Pascal buildings (`0` crashes)
 
 ## Ready-to-Post Copy
 
@@ -46,7 +46,7 @@ It pairs directly with `@pascal-app/plugin-bones` and [`@kruschdev/pascal-plugin
 
 **What it ships**
 
-- **One-click IPC/UPC auto-populate and Bones anchor ingestion**: Scans rooms, placed fixtures, and optional Bones service anchors to lay out mechanical equipment (electric/gas/tankless/HPWH water heaters, expansion tank, PRV, softener, sump/sewage basins), PEX home-run manifolds or trunk-and-branch copper/PEX, frost-proof hose bibbs with anti-siphon vacuum breakers, gravity-sloped DWV drains, 3" roof vent stacks, dry re-vents (`>= 6"` above flood-level rim), optional IFGC fuel gas, and 4" rigid aluminum dryer vents (`IRC M1502.4`).
+- **One-click IPC/UPC auto-populate, Furnishings/Catalog SKU interop, and live Auto-Connect**: Scans rooms, placed real-world `catalog:sku-item` / `furnishings:*` fixtures and appliances (toilets, single and double-basin vanities, kitchen sinks, tubs, showers, washers, electric/gas dryers, gas ranges, French-door refrigerators, and water heaters), and optional Bones service anchors. Routes cold-only lines to toilets and refrigerator ice makers, rotation-aligned hot and cold PEX to sinks/vanities/tubs/showers/washers, hot-only lines to dishwashers, IFGC fuel gas to gas ranges/dryers/water heaters, and 4" rigid dryer exhaust to dryers, rendering compact `roughInOnly` stub-out assemblies behind real SKUs with zero Z-fighting. Includes one-click **Sync Furnishings & Route Pipes** and **Auto-connect pipes on place** so dropping a new toilet or sink routes all of its water, DWV, and vent lines in one undo step.
 - **Priority #2 MEP right-of-way and monotonic gravity DWV routing**: Enforces downward gravity pitch (`1/4"/ft` for `<= 2-1/2"`, `1/8"/ft` minimum for `>= 3"`), prohibits horizontal sanitary tees (`IPC Table 706.3`), checks trap-arm distances (`IPC Table 909.1`), detours around structural beams/columns, and enforces `NEC 110.26(E)` dedicated electrical space above panels and transformers.
 - **Bones 16"/24" OC framing drill list and 3D bore visualization**: Computes the exact 3D `(x, y, z)` crossing of every wall stud, sole plate, and double top plate, renders 3D bore-hole collars and galvanized steel nail plates (`IRC R602.6` / `IPC 305.6`) directly on pipe runs, and generates a live **Drill List** with hole-saw diameters and `% of stud depth`.
 - **Interactive 3D PEX Manifold & 2x6 Wet-Wall Cutaway plus 6-tab split-pane schedule**: Inspect Red Hot and Blue Cold PEX-A quarter-turn ball valves, galvanized nail plates, and the adjacent 3" PVC stack inside a 2x6 wet wall (`2x6 Wet-Wall & 3" Stack Cutaway`, `Manifold Cover Off`, `Steel Enclosure Closed`), alongside live Fixture Schedules, DFU / Modified Hunter's Curve GPM / Hazen-Williams / IFGC gas load calcs, Cross-Trade Electrical Power Coordination, IPC/IFGC Audit, Framing Drill List, and contractor-priced BOM takeoffs (CSV export).
@@ -57,9 +57,7 @@ It pairs directly with `@pascal-app/plugin-bones` and [`@kruschdev/pascal-plugin
 **Try it**
 
 ```bash
-git clone https://github.com/kruschdev/pascal-plugin-plumbing.git
-cd pascal-plugin-plumbing
-bun install && bun run check
+npm install @kruschdev/pascal-plugin-plumbing
 ```
 
 ```ts
@@ -76,7 +74,16 @@ registerEditorHostPanel(plumbingHostPanel)
 registerEditorHostView(plumbingScheduleView)
 ```
 
+Or clone and run the full deterministic check suite locally:
+
+```bash
+git clone https://github.com/kruschdev/pascal-plugin-plumbing.git
+cd pascal-plugin-plumbing
+bun install && bun run check
+```
+
 Repo (MIT): https://github.com/kruschdev/pascal-plugin-plumbing
+npm: https://www.npmjs.com/package/@kruschdev/pascal-plugin-plumbing
 
 **What I would love feedback on**
 

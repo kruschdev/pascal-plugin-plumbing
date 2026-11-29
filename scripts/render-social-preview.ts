@@ -216,10 +216,11 @@ const html = `<!doctype html>
     <div class="stats">
       <div class="stat"><div class="num sky">47</div><div class="lbl">MIT 3D CAD .glb Models</div></div>
       <div class="stat"><div class="num amber">33</div><div class="lbl">Live Placeable Kinds</div></div>
-      <div class="stat"><div class="num emerald">47/47</div><div class="lbl">IPC &amp; CAD Tests</div></div>
+      <div class="stat"><div class="num emerald">93/93</div><div class="lbl">IPC &amp; CAD Tests</div></div>
     </div>
     <div class="tags">
       <span class="tag">1/4&quot;/ft Gravity DWV</span>
+      <span class="tag">Furnishings &amp; SKU Interop</span>
       <span class="tag">Bones 16&quot; OC Drill List</span>
       <span class="tag">Electrical Power Handoff</span>
       <span class="tag">8 Pure Zod Agent Tools</span>

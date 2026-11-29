@@ -133,7 +133,15 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
         <>
           <Row label="DFU / WSFU" value={`${String(raw.dfu ?? 0)} DFU · ${String(raw.wsfuTotal ?? 0)} WSFU`} />
           <Row label="Drain / Vent / Supply" value={`${String(raw.drainSize ?? '-')} / ${String(raw.ventSize ?? '-')} / ${String(raw.supplySize ?? '-')}`} />
+          {typeof raw.catalogSku === 'string' && raw.catalogSku && (
+            <Row label="Linked Catalog SKU" value={raw.catalogSku} />
+          )}
+          {raw.roughInOnly === true && <Row label="CAD Mode" value="Rough-In Stub-Out Only" />}
         </>
+      )}
+
+      {raw.type === 'plumbing:equipment' && typeof raw.catalogSku === 'string' && raw.catalogSku && (
+        <Row label="Linked Catalog SKU" value={raw.catalogSku} />
       )}
 
       {raw.type === 'plumbing:manifold' && (

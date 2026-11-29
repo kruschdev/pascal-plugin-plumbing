@@ -8,7 +8,12 @@ import type { AnyNode } from '@pascal-app/core'
 import type { AgentContext, AgentOperations, SceneNodes } from '@pascal-app/core/agent-operations'
 import { refuse } from '@pascal-app/core/agent-tools'
 import { auditScenePlumbing } from './ipc/audit'
-import { type BonesIngestionMode, planPlumbingAutoPopulate } from './ipc/autopopulate'
+import {
+  type BonesIngestionMode,
+  planConnectSingleFixture,
+  planPlumbingAutoPopulate,
+  planSyncPlumbingFixtures,
+} from './ipc/autopopulate'
 import {
   type ElectricalPowerDemand,
   type FramingPenetration,
@@ -278,6 +283,11 @@ export const plumbingAgentOperations = {
       rotation?: number
       roomName?: string
       codeEdition?: CodeEdition
+      autoConnect?: boolean
+      occupancy?: OccupancyType
+      supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc'
+      dwvMaterial?: 'pvc-dwv' | 'abs-dwv' | 'cast-iron'
+      foundationType?: FoundationType
     },
     ctx: AgentContext,
   ): {
@@ -288,6 +298,8 @@ export const plumbingAgentOperations = {
       dfu: number
       wsfu: number
       electricalDemand: ElectricalPowerDemand | null
+      connectedSystems?: PlumbingSystem[]
+      connectedPipeRunCount?: number
     }
     changes: PlumbingOpChanges
   } => {
@@ -297,7 +309,8 @@ export const plumbingAgentOperations = {
     const spec = FIXTURE_SPECS[kind]
     const id = deterministicId('plumbfix', nodes)
     const electricalDemand = getFixtureElectricalDemand(kind)
-    const dfu = getFixtureDfu(kind, input.codeEdition ?? 'IPC-2021')
+    const codeEdition = input.codeEdition ?? 'IPC-2021'
+    const dfu = getFixtureDfu(kind, codeEdition)
     const resolvedPos: [number, number, number] = [
       input.position[0],
       input.position[1] === 0 && spec.roughInHeightM > 0 ? spec.roughInHeightM : input.position[1],
@@ -328,9 +341,62 @@ export const plumbingAgentOperations = {
       electricalDemand,
     } as unknown as AnyNode
 
+    const created: Array<{ node: AnyNode; parentId?: string }> = [{ node, parentId: levelId }]
+    let connectedSystems: PlumbingSystem[] | undefined
+    let connectedPipeRunCount: number | undefined
+
+    if (input.autoConnect === true) {
+      const conn = planConnectSingleFixture(
+        asRecord(nodes),
+        {
+          id,
+          name: input.name ?? spec.label,
+          fixtureKind: kind,
+          position: resolvedPos,
+          rotation: input.rotation ?? 0,
+          dfu,
+          wsfuCold: spec.wsfuCold,
+          wsfuHot: spec.wsfuHot,
+          drainSize: spec.minDrainIn,
+          ventSize: spec.minVentIn,
+          supplySize: spec.supplySizeIn,
+        },
+        {
+          levelId,
+          codeEdition,
+          occupancy: input.occupancy,
+          supplyMaterial: input.supplyMaterial,
+          dwvMaterial: input.dwvMaterial,
+          foundationType: input.foundationType,
+        },
+      )
+      connectedSystems = conn.connectedSystems
+      connectedPipeRunCount = conn.pipeRuns.length
+      for (const r of conn.pipeRuns) {
+        const pipeNode = {
+          object: 'node',
+          ...r,
+          type: 'plumbing:pipe-run',
+          parentId: levelId,
+          visible: true,
+          metadata: {},
+          showFramingPenetrations: true,
+        } as unknown as AnyNode
+        created.push({ node: pipeNode, parentId: levelId })
+      }
+    }
+
     return {
-      result: { nodeId: id, name: node.name, fixtureKind: kind, dfu, wsfu: spec.wsfuTotal, electricalDemand },
-      changes: { create: [{ node, parentId: levelId }] },
+      result: {
+        nodeId: id,
+        name: node.name,
+        fixtureKind: kind,
+        dfu,
+        wsfu: spec.wsfuTotal,
+        electricalDemand,
+        ...(connectedSystems !== undefined ? { connectedSystems, connectedPipeRunCount } : {}),
+      },
+      changes: { create: created },
     }
   },
 
@@ -507,6 +573,7 @@ export const plumbingAgentOperations = {
       includeHotRecirc?: boolean
       bonesMode?: BonesIngestionMode
       clearExisting?: boolean
+      syncOnly?: boolean
     },
     ctx: AgentContext,
   ): {
@@ -525,8 +592,77 @@ export const plumbingAgentOperations = {
     const levelId = resolveLevelId(nodes, input.levelId, ctx)
     if (!levelId) refuse('level_not_found', 'No level found in scene to auto-populate plumbing.')
 
-    const deleteIds: string[] = []
     const origRecord = asRecord(nodes)
+
+    // Incremental sync mode: keep existing plumbing core/pipes intact and connect newly placed
+    // real-world catalog/furnishing fixtures & unconnected manual fixtures in one undo step.
+    if (input.syncOnly === true) {
+      const sync = planSyncPlumbingFixtures(origRecord, {
+        levelId,
+        occupancy: input.occupancy,
+        codeEdition: input.codeEdition,
+        supplyTopology: input.supplyTopology,
+        supplyMaterial: input.supplyMaterial,
+        dwvMaterial: input.dwvMaterial,
+        foundationType: input.foundationType,
+        waterHeaterKind: input.waterHeaterKind,
+        includeFuelGas: input.includeFuelGas,
+        includeDryerVent: input.includeDryerVent,
+        includeHotRecirc: input.includeHotRecirc,
+        bonesMode: input.bonesMode,
+      })
+      const created: Array<{ node: AnyNode; parentId: string }> = []
+      const simulated: Record<string, SceneNodeLike> = { ...origRecord }
+      const eqList = sync.fullPlan ? sync.fullPlan.equipment : []
+      const manList = sync.fullPlan ? sync.fullPlan.manifolds : []
+      for (const eq of eqList) {
+        const node = { object: 'node', ...eq, type: 'plumbing:equipment', parentId: levelId, visible: true, metadata: {} }
+        created.push({ node: node as unknown as AnyNode, parentId: levelId })
+        simulated[eq.id] = node as unknown as SceneNodeLike
+      }
+      for (const m of manList) {
+        const node = { object: 'node', ...m, type: 'plumbing:manifold', parentId: levelId, visible: true, metadata: {} }
+        created.push({ node: node as unknown as AnyNode, parentId: levelId })
+        simulated[m.id] = node as unknown as SceneNodeLike
+      }
+      for (const f of sync.fixtures) {
+        const node = { object: 'node', ...f, type: 'plumbing:fixture', parentId: levelId, visible: true, metadata: {} }
+        created.push({ node: node as unknown as AnyNode, parentId: levelId })
+        simulated[f.id] = node as unknown as SceneNodeLike
+      }
+      for (const r of sync.pipeRuns) {
+        const node = {
+          object: 'node',
+          ...r,
+          type: 'plumbing:pipe-run',
+          parentId: levelId,
+          visible: true,
+          metadata: {},
+          showFramingPenetrations: true,
+        }
+        created.push({ node: node as unknown as AnyNode, parentId: levelId })
+        simulated[r.id] = node as unknown as SceneNodeLike
+      }
+      const audit = auditScenePlumbing(simulated, {
+        codeEdition: input.codeEdition ?? 'IPC-2021',
+        occupancy: input.occupancy,
+      })
+      return {
+        result: {
+          levelId,
+          summary: sync.summary,
+          equipmentCount: eqList.length,
+          manifoldCount: manList.length,
+          fixtureCount: sync.fixtures.length,
+          pipeRunCount: sync.pipeRuns.length,
+          bonesAnchorsUsed: sync.fullPlan?.bonesAnchorsUsed ?? [],
+          audit,
+        },
+        changes: { create: created },
+      }
+    }
+
+    const deleteIds: string[] = []
     const baseNodes: Record<string, SceneNodeLike> = { ...origRecord }
     if (input.clearExisting !== false) {
       const levelCount = Object.values(origRecord).filter((n) => n.type === 'level').length

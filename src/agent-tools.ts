@@ -86,7 +86,7 @@ const PipeNominalSize = z.enum([
 export const plumbingAgentTools: PluginAgentTools = {
   pluginId: 'krusch:plumbing',
   apiVersion: 1,
-  version: '0.2.0',
+  version: '0.2.1',
   instructions:
     'Plumbing holds Priority #2 MEP right-of-way (1. Structural -> 2. Plumbing -> 3. HVAC -> 4. Electrical) due to gravity DWV slope requirements. Plumbing yields ONLY to Structural members and NEC 110.26(E) Dedicated Electrical Space above electrical panels. Every powered plumbing unit (electric/HPWH water heater, sump pump, sewage ejector, dishwasher, disposal, washer) publishes an `electricalDemand` spec so Electrical automatically adds its breaker and 3D power run.',
   skills: [
@@ -143,7 +143,7 @@ export const plumbingAgentTools: PluginAgentTools = {
       name: 'plumbing_place_fixture',
       title: 'Place plumbing fixture rough-in',
       description:
-        'Place any of 18 residential or light-commercial plumbing fixtures with IPC Table 709.1 DFU, WSFU, rough-in height, and electricalDemand coordination metadata.',
+        'Place any of 18 residential or light-commercial plumbing fixtures with IPC Table 709.1 DFU, WSFU, rough-in height, and electricalDemand coordination metadata. Pass autoConnect: true to immediately route its cold/hot water lines, gravity DWV drain, and re-vent to the active manifold and stack.',
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
@@ -153,6 +153,11 @@ export const plumbingAgentTools: PluginAgentTools = {
         rotation: z.number().default(0),
         roomName: z.string().optional(),
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
+        autoConnect: z.boolean().default(false),
+        occupancy: z.enum(['residential', 'commercial']).optional(),
+        supplyMaterial: z.enum(['pex-a', 'pex-b', 'copper-l', 'cpvc']).optional(),
+        dwvMaterial: z.enum(['pvc-dwv', 'abs-dwv', 'cast-iron']).optional(),
+        foundationType: z.enum(['slab', 'crawlspace', 'basement']).optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -182,7 +187,7 @@ export const plumbingAgentTools: PluginAgentTools = {
       name: 'plumbing_autopopulate',
       title: 'One-click IPC/UPC auto-populate plumbing',
       description:
-        'Scan rooms, placed Pascal fixtures, and plugin-bones anchors to auto-populate water heater, PEX manifold, wet-wall fixtures, frost-proof hose bibbs, sloped DWV drains, 3" roof vent stack, hot/cold supply, and optional gas/dryer-vent runs.',
+        'Scan rooms, placed real-world catalog/furnishing fixtures & appliances (toilets, vanities, kitchen sinks, tubs, showers, washers, dryers, gas ranges, refrigerators, water heaters), and plugin-bones anchors to auto-populate water heater, PEX manifold, rough-in stub-outs, frost-proof hose bibbs, sloped DWV drains, 3" roof vent stack, hot/cold supply, and optional gas/dryer-vent runs. Set syncOnly: true to incrementally connect newly placed fixtures without clearing existing plumbing.',
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
@@ -205,6 +210,7 @@ export const plumbingAgentTools: PluginAgentTools = {
         includeHotRecirc: z.boolean().default(false),
         bonesMode: z.enum(['auto', 'import-only', 'ignore']).default('auto'),
         clearExisting: z.boolean().default(true),
+        syncOnly: z.boolean().default(false),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },

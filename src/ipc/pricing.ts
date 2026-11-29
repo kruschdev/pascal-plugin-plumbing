@@ -306,14 +306,23 @@ export function buildPlumbingBom(
     addLine('Manifolds', p.label, 'ea', qty, p.mat, qty * p.hrs)
   }
 
-  // 3. Fixtures
-  const fixCounts = new Map<FixtureKind, number>()
+  // 3. Fixtures (separate linked real-world SKU rough-in-only assemblies so porcelain/trim isn't double-billed)
+  const fixFullCounts = new Map<FixtureKind, number>()
+  const fixRoughOnlyCounts = new Map<FixtureKind, number>()
   for (const f of schedule.fixtures) {
-    fixCounts.set(f.fixtureKind, (fixCounts.get(f.fixtureKind) ?? 0) + 1)
+    if (f.roughInOnly && f.catalogSku) {
+      fixRoughOnlyCounts.set(f.fixtureKind, (fixRoughOnlyCounts.get(f.fixtureKind) ?? 0) + 1)
+    } else {
+      fixFullCounts.set(f.fixtureKind, (fixFullCounts.get(f.fixtureKind) ?? 0) + 1)
+    }
   }
-  for (const [k, qty] of fixCounts) {
+  for (const [k, qty] of fixFullCounts) {
     const p = FIXTURE_ROUGH_PRICES[k] ?? { mat: 200, hrs: 2.0 }
     addLine('Fixtures', `${k} (rough-in + trim)`, 'ea', qty, p.mat, qty * p.hrs)
+  }
+  for (const [k, qty] of fixRoughOnlyCounts) {
+    const p = FIXTURE_ROUGH_PRICES[k] ?? { mat: 200, hrs: 2.0 }
+    addLine('Fixtures', `${k} (rough-in stub-out, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), qty * p.hrs)
   }
 
   // 4. Pipe & Tubing (with 10% waste factor)

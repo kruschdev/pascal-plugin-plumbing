@@ -67,6 +67,9 @@ export const PlumbingEquipmentNode = BaseNode.extend({
   hasTpDischarge: z.boolean().default(true),
   hasExpansionTank: z.boolean().default(true),
   electricalDemand: ElectricalDemandSchema.nullable().optional(),
+  furnishingSourceId: z.string().optional(),
+  catalogSku: z.string().optional(),
+  roughInOnly: z.boolean().optional(),
 })
 
 export type PlumbingEquipmentNode = z.infer<typeof PlumbingEquipmentNode>
@@ -173,6 +176,7 @@ export function buildPlumbingEquipmentGeometry(
       equipmentKind: node.equipmentKind as EquipmentKind,
       capacityGal: node.capacityGal,
       hasDrainPan: node.hasDrainPan,
+      roughInOnly: Boolean(node.roughInOnly),
     }),
   )
   return group
@@ -297,7 +301,7 @@ export const plumbingEquipmentRenderDefinition: NodeDefinition<typeof PlumbingEq
     snappable: {},
   },
   geometry: buildPlumbingEquipmentGeometry,
-  geometryKey: (n) => JSON.stringify([n.equipmentKind, n.capacityGal, n.hasDrainPan]),
+  geometryKey: (n) => JSON.stringify([n.equipmentKind, n.capacityGal, n.hasDrainPan, Boolean(n.roughInOnly)]),
   ports: getPlumbingEquipmentPorts,
   floorplan: buildPlumbingEquipmentFloorplan,
   presentation: {

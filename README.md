@@ -4,14 +4,14 @@
 [![Pascal Plugin API v1](https://img.shields.io/badge/Pascal_Plugin_API-v1-38bdf8.svg)](https://github.com/pascalorg/editor)
 [![Kernel](https://img.shields.io/badge/Kernel-%40kruschdev%2Fpascal--mep--kernel-a78bfa.svg)](https://github.com/kruschdev/pascal-mep-kernel)
 [![3D CAD Models](https://img.shields.io/badge/MIT_3D_CAD_Models-47_.glb-10b981.svg)](./docs/CAD-CATALOG.md)
-[![IPC Tests](https://img.shields.io/badge/Tests-79%2F79_Passing-22c55e.svg)](./src/__tests__)
+[![IPC Tests](https://img.shields.io/badge/Tests-93%2F93_Passing-22c55e.svg)](./src/__tests__)
 
 An open-source, MIT-licensed **Residential and Light-Commercial IPC / UPC / IFGC / IRC Plumbing** plugin for [Pascal Editor](https://github.com/pascalorg/editor).
 
-I built this as a standalone external plugin implementing Pascal's full Plugin API v1 contract (`E-014`, `E-016`, `E-017`) on top of [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) so it coordinates cleanly alongside [`@kruschdev/pascal-plugin-structural`](https://github.com/kruschdev/pascal-plugin-structural), [`@kruschdev/pascal-plugin-hvac`](https://github.com/kruschdev/pascal-plugin-hvac), and [`@kruschdev/pascal-plugin-electrical`](https://github.com/kruschdev/pascal-plugin-electrical) without requiring upstream core merges.
+I built this as a standalone external plugin implementing Pascal's full Plugin API v1 contract (`E-014`, `E-016`, `E-017`) on top of [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) so it coordinates cleanly alongside [`@kruschdev/pascal-plugin-structural`](https://github.com/kruschdev/pascal-plugin-structural), [`@kruschdev/pascal-plugin-hvac`](https://github.com/kruschdev/pascal-plugin-hvac), [`@kruschdev/pascal-plugin-electrical`](https://github.com/kruschdev/pascal-plugin-electrical), [`@kruschdev/pascal-plugin-furnishings`](https://github.com/kruschdev/pascal-plugin-furnishings), and [`@kruschdev/pascal-plugin-catalog`](https://github.com/kruschdev/pascal-plugin-catalog) without requiring upstream core merges.
 
 > [!NOTE]
-> **Verification Status:** Verified with `79 / 79` deterministic unit tests (`2,762` assertions), `5 / 5` entry boundary gates, and audited across `246` real public Pascal buildings (`245 / 246` zero-error, `0` crashes, `0/0/0/0` errors on two-story Aymeric House alongside Structural, HVAC, and Electrical).
+> **Verification Status:** Verified with `93 / 93` deterministic unit tests (`3,025` assertions across `19` test suites), `5 / 5` entry boundary gates, and audited across `246` real public Pascal buildings (`245 / 246` zero-error, `0` crashes, `0/0/0/0` errors on two-story Aymeric House alongside Structural, HVAC, and Electrical).
 
 ## 4-Trade Coordinated Cutaway (Shared `@kruschdev/pascal-mep-kernel`)
 
@@ -21,26 +21,26 @@ Watch the full two-story Aymeric House finished-to-cutaway walkthrough (Structur
 
 ## Walkthrough Video (Recorded Live in Pascal Editor)
 
-![Live Pascal Editor Walkthrough: One-Click IPC/UPC Auto-Populate on the Mid-Century California Ranch Community Home (1,980 sq ft), Orthogonal Red/Blue PEX Home-Runs, Orange Hot Recirc, Gold Fuel Gas, Green 3" Vent Stack, Interactive 3D PEX Manifold and 2x6 Wet-Wall Cutaway, Live Fixture Schedule, Cross-Trade Electrical Power Handoff, Bones 16" OC Framing Drill List, Priced BOM Calculator, and Zero-Error IPC/IFGC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.gif)
+![Live Pascal Editor Walkthrough: One-Click IPC/UPC Auto-Populate on the Furnished Mid-Century California Ranch Community Home (1,980 sq ft) with Real-World Kohler Toilet, Double Vanity, Delta Shower, Kraus Kitchen Sink, GE Gas Range & Fridge, LG Washer & Dryer, and A.O. Smith Gas Water Heater, Orthogonal Red/Blue PEX Home-Runs, Cold Ice-Maker Line, Orange Hot Recirc, Gold Fuel Gas, Green 3" Vent Stack, Interactive 3D PEX Manifold and 2x6 Wet-Wall Cutaway, Live Fixture Schedule, Cross-Trade Electrical Power Handoff, Bones 16" OC Framing Drill List, Priced BOM Calculator, and Zero-Error IPC/IFGC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.gif)
 
-**[Watch Full 720p HD Narrated Walkthrough Video Recorded in Pascal Editor (`assets/demo-walkthrough.mp4`)](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-walkthrough.mp4)**
+**[Watch Full 720p HD Narrated Walkthrough Video Recorded in Pascal Editor (`assets/demo-walkthrough.mp4`)](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.mp4)**
 
-1. **One-Click IPC/UPC Auto-Populate and Bones Interop**: Scans Pascal room zones, placed Pascal bathroom/kitchen/laundry fixtures, and optional `@pascal-app/plugin-bones` `bones:framing` and `bones:service` (`water-heater`, `water-entry`, `sewer-exit`) anchors to place mechanical equipment, PEX home-run manifolds (or trunk-and-branch copper/PEX), wet-wall fixture rough-ins, frost-proof hose bibbs with anti-siphon vacuum breakers, gravity-sloped DWV drains, 3" roof vent stacks, dry re-vents (`>= 6"` above flood-level rim), optional IFGC fuel gas, and 4" rigid aluminum dryer vents.
+1. **One-Click IPC/UPC Auto-Populate, Real-World Furnishings/Catalog SKU Interop, and Live Auto-Connect**: Scans Pascal room zones, placed real-world `catalog:sku-item` / `furnishings:*` fixtures and appliances (toilets, single and double-basin vanities, kitchen sinks and sink-base cabinets with co-location dedup, tubs, showers, washers, electric/gas dryers, gas ranges, French-door refrigerators, water heaters, and PEX manifolds), and optional `@pascal-app/plugin-bones` anchors. Routes cold-only lines to toilets and refrigerator ice makers, hot and cold rotation-aligned PEX to sinks/vanities/tubs/showers/washers, hot-only lines to dishwashers, IFGC fuel gas to gas ranges/dryers/water heaters, and 4" rigid dryer exhaust to dryers, rendering compact `roughInOnly` angle-stop and flange assemblies behind real SKUs so zero duplicate porcelain Z-fights. Includes one-click **Sync Furnishings & Route Pipes** and **Auto-connect pipes on place** so dropping a new toilet or sink routes all of its water, DWV, and vent lines in one undo step.
 2. **Priority #2 MEP Right-of-Way and Legal-Cavity Gravity DWV Routing**: Plumbing holds first MEP right-of-way (`1. Structural -> 2. Plumbing -> 3. HVAC -> 4. Electrical`) via [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) with true monotonic downward gravity pitch (`1/4"/ft` for `<= 2-1/2"`, `1/8"/ft` minimum for `>= 3"`), non-descending vent routing (`IPC 905.5`), automatic detours around rotated structural beams/columns (`structural:beam`, `structural:column`, `beam`, `column`) and 3D door/window opening prisms, concave footprint containment, and enforcement of **NEC 110.26(E) Dedicated Electrical Space** above electrical panels and transformers.
 3. **Bones Framing Penetration Solver and 3D Bore Visualization**: Computes the exact 3D `(x, y, z)` crossing of every `16"` or `24"` OC wall stud, sole plate, and double top plate (honoring Priority #1 `structural:assembly` `2x6` overrides; `IRC R502.8` floor-joist boring is not modeled), renders 3D bore-hole collars and galvanized steel nail plates (`IRC R602.6` / `IPC 305.6`) right on pipe runs, and generates a live **Framing Drill List** with exact hole-saw diameters and `% of stud depth`.
 4. **Automatic Cross-Trade Electrical Power Coordination**: Every powered plumbing unit (electric/HPWH water heater, tankless gas ignition/blower, sump pump, sewage ejector, recirc pump, water softener, dishwasher, garbage disposal, clothes washer, bidet) publishes a standardized `electricalDemand` payload (`voltage`, `poles`, `breakerAmps`, `loadVa`, `dedicatedCircuit`, `gfciRequired`). When `@kruschdev/pascal-plugin-electrical` runs in the same scene, Electrical automatically allocates the dedicated breakers on the panelboard and routes 3D power runs straight to each plumbing unit.
 5. **Interactive 3D PEX Manifold & 2x6 Wet-Wall Cutaway and 47 Clean-Room MIT 3D CAD Models**: Place any of 33 live equipment, manifold, and fixture kinds (`12` equipment units, `3` manifolds, `18` residential and commercial fixtures) from the Plumbing rail or `plumbing_*` agent tools, and inspect the interactive **3D PEX Manifold & 2x6 Wet-Wall Cutaway** (`2x6 Wet-Wall & 3" Stack Cutaway`, `Manifold Cover Off`, `Steel Enclosure Closed`) inside the 6-tab split-pane `Plumbing Schedule` view.
-6. **Live Fixture Schedule, DFU/WSFU/Gas Load Calc, IPC/IFGC Audit, and Priced BOM Takeoff**: Calculates `IPC Table 709.1` / `710.1` DFU drain sizing, Modified Hunter's Curve peak GPM, Hazen-Williams head loss and velocity limits (`<= 5 ft/s` hot copper, `<= 8 ft/s` cold/PEX), `IFGC Table 402.4` longest-length fuel-gas sizing, `IRC M1502.4` dryer vent effective length, and live labor/markup/tax BOM exports (CSV).
+6. **Live Fixture Schedule, DFU/WSFU/Gas Load Calc, IPC/IFGC Audit, and Priced BOM Takeoff**: Calculates `IPC Table 709.1` / `710.1` DFU drain sizing, Modified Hunter's Curve peak GPM, Hazen-Williams head loss and velocity limits (`<= 5 ft/s` hot copper, `<= 8 ft/s` cold/PEX), `IFGC Table 402.4` longest-length fuel-gas sizing, `IRC M1502.4` dryer vent effective length, and live labor/markup/tax BOM exports (CSV) with separate SKU-linked rough-in pricing so fixture porcelain is never double-billed.
 
 ## Showcase Gallery
 
-![4-Panel 3D PEX Manifold and 2x6 Wet-Wall Cutaway Showcase: 2x6 Wet-Wall and 3" Stack Cutaway, Zoomed Red/Blue PEX-A Quarter-Turn Ball Valves and IRC R602.6 Nail Plates, 24-Port PEX Manifold Steel Enclosure Closed, and 8-Port CSST Fuel-Gas Manifold](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-manifold-cutaway.png)
+![4-Panel 3D PEX Manifold and 2x6 Wet-Wall Cutaway Showcase: 2x6 Wet-Wall and 3" Stack Cutaway, Zoomed Red/Blue PEX-A Quarter-Turn Ball Valves and IRC R602.6 Nail Plates, 24-Port PEX Manifold Steel Enclosure Closed, and 8-Port CSST Fuel-Gas Manifold](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-manifold-cutaway.png)
 
-![Live Pascal Editor Plumbing Rail and X-Ray Sub-Slab Inspection View: Mechanical Room Water Heater and PEX Manifold, Orthogonal Red Hot and Blue Cold PEX-A Home-Runs, Orange Hot Recirculation Loop, Gold IFGC Fuel Gas, Green 3" Vent Stack, and Uniform 1/4"/ft Sloped ABS DWV Drains Dropping to the 3" Building Drain Below Grade](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-3d-plumbing-routing.png)
+![Live Pascal Editor Plumbing Rail and X-Ray Sub-Slab Inspection View: Mechanical Room Water Heater and PEX Manifold, Orthogonal Red Hot and Blue Cold PEX-A Home-Runs, Orange Hot Recirculation Loop, Gold IFGC Fuel Gas, Green 3" Vent Stack, and Uniform 1/4"/ft Sloped ABS DWV Drains Dropping to the 3" Building Drain Below Grade](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-3d-plumbing-routing.png)
 
-![Split-Pane Pascal Editor 3D Viewport and Live Populated Plumbing Engineering Schedule (IPC-2021) with 11 Fixtures across Mechanical Room, Laundry, Bath, and Kitchen, 18 DFU, 16.95 GPM Peak Demand, and Zero-Error IPC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/demo-plumbing-schedule.png)
+![Split-Pane Pascal Editor 3D Viewport and Live Populated Plumbing Engineering Schedule (IPC-2021) with Linked Real-World Catalog SKUs, 15 DFU, 16.86 GPM Peak Demand, 105 kBTU/h Fuel Gas, and Zero-Error IPC Audit](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-plumbing-schedule.png)
 
-![47 Clean-Room MIT Plumbing CAD Material Models (.glb): Water Heaters and Mechanical Equipment, PEX/Copper/CSST Manifolds, Residential and Commercial Fixtures, DWV Fittings and Cleanouts, Supply and Fuel-Gas Valves, Pipe Hangers, and 2x6 Wet-Wall Cutaway](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.0/cad-material-catalog.png)
+![47 Clean-Room MIT Plumbing CAD Material Models (.glb): Water Heaters and Mechanical Equipment, PEX/Copper/CSST Manifolds, Residential and Commercial Fixtures, DWV Fittings and Cleanouts, Supply and Fuel-Gas Valves, Pipe Hangers, and 2x6 Wet-Wall Cutaway](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/cad-material-catalog.png)
 
 ### 47-Model Clean-Room MIT CAD Library (6 Categories)
 
@@ -79,6 +79,10 @@ Watch the full two-story Aymeric House finished-to-cutaway walkthrough (Structur
 
 ## Quick Start in a Pascal Host
 
+```bash
+npm install @kruschdev/pascal-plugin-plumbing
+```
+
 ```ts
 import { extendPluginDiscovery } from '@pascal-app/core'
 import { registerEditorHostPanel, registerEditorHostView } from '@pascal-app/editor'
@@ -106,7 +110,7 @@ setPluginDiscovery(async () => [plumbingRenderPlugin])
 
 ```bash
 bun install
-bun run check                                  # tsc --noEmit + bun test src (79/79 tests) + 5/5 boundary gates + dist/ build
+bun run check                                  # tsc --noEmit + bun test src (93/93 tests) + 5/5 boundary gates + dist/ build
 bun run export:cad                             # Regenerate all 47 binary .glb models + catalog.json in assets/cad/
 bun scripts/render-cad-thumbnails.ts           # Re-render all 47 thumbnails + 5x10 studio contact sheet
 bun scripts/render-manifold-cutaway-closeup.ts # Re-render 4-panel 3D PEX manifold & 2x6 wet-wall cutaway showcase

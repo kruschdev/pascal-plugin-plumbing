@@ -10,7 +10,7 @@ import { openEditorView, useScene, useViewer } from '@pascal-app/editor'
 import { useMemo, useState } from 'react'
 import { plumbingAgentOperations } from '../agent-operations'
 import { auditScenePlumbing } from '../ipc/audit'
-import type { BonesIngestionMode } from '../ipc/autopopulate'
+import { type BonesIngestionMode, countDetectedFurnishingFixtures } from '../ipc/autopopulate'
 import {
   type SceneNodeLike,
   belongsToLevel,
@@ -169,6 +169,7 @@ export default function PlumbingHostPanel() {
   const [selectedEq, setSelectedEq] = useState<EquipmentKind>('water-heater-hpwh')
   const [selectedMan, setSelectedMan] = useState<ManifoldKind>('pex-homerun')
   const [selectedFix, setSelectedFix] = useState<FixtureKind>('water-closet')
+  const [autoConnectOnPlace, setAutoConnectOnPlace] = useState(true)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
 
   const record = nodes as unknown as Readonly<Record<string, SceneNodeLike>>
@@ -215,10 +216,15 @@ export default function PlumbingHostPanel() {
     [record, codeEdition, occupancy, supplyMaterial],
   )
   const bones = useMemo(() => extractBonesPlumbingContext(record, levelId), [record, levelId])
+  const furnishingStats = useMemo(() => countDetectedFurnishingFixtures(record, levelId), [record, levelId])
+  const hasExistingPlumbing = useMemo(
+    () => Object.values(record).some((n) => n.type.startsWith('plumbing:') && belongsToLevel(record, n, levelId)),
+    [record, levelId],
+  )
 
   const unwiredPowerCount = schedule.electricalCoordination.filter((c) => !c.wired).length
 
-  const runAutoPopulate = (bonesMode: BonesIngestionMode) => {
+  const runAutoPopulate = (bonesMode: BonesIngestionMode, syncOnly = false) => {
     if (!levelId) {
       setStatusMsg('Create a building level first before auto-populating plumbing.')
       return
@@ -238,7 +244,8 @@ export default function PlumbingHostPanel() {
         includeDryerVent,
         includeHotRecirc,
         bonesMode,
-        clearExisting: true,
+        clearExisting: !syncOnly,
+        syncOnly,
       },
       { activeLevelId: levelId },
     )
@@ -325,14 +332,29 @@ export default function PlumbingHostPanel() {
     const roughInY = FIXTURE_SPECS[selectedFix]?.roughInHeightM ?? 0.5
     const outcome = plumbingAgentOperations.plumbing_place_fixture(
       nodes,
-      { levelId, fixtureKind: selectedFix, position: [ox, roughInY, oz], codeEdition },
+      {
+        levelId,
+        fixtureKind: selectedFix,
+        position: [ox, roughInY, oz],
+        codeEdition,
+        autoConnect: autoConnectOnPlace,
+        occupancy,
+        supplyMaterial,
+        dwvMaterial,
+        foundationType,
+      },
       { activeLevelId: levelId },
     )
     if (outcome.changes?.create && outcome.changes.create.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
         createNodes(outcome.changes.create as never)
       })
-      setStatusMsg(`Placed ${String(outcome.result.name)}.`)
+      const connCount = outcome.result.connectedPipeRunCount ?? 0
+      setStatusMsg(
+        connCount > 0
+          ? `Placed ${String(outcome.result.name)} + routed ${connCount} supply/DWV/vent line(s).`
+          : `Placed ${String(outcome.result.name)}.`,
+      )
     }
   }
 
@@ -427,6 +449,17 @@ export default function PlumbingHostPanel() {
           </button>
         </div>
 
+        {(hasExistingPlumbing || furnishingStats.total > 0) && (
+          <button
+            type="button"
+            onClick={() => runAutoPopulate('auto', true)}
+            style={{ ...ghostBtnStyle, width: '100%', borderColor: 'rgba(16,185,129,0.5)' }}
+          >
+            Sync Furnishings &amp; Route Pipes
+            {furnishingStats.unlinked > 0 ? ` (${furnishingStats.unlinked} new)` : ''}
+          </button>
+        )}
+
         {bones.hasPlumbingSchematic && (
           <button
             type="button"
@@ -445,6 +478,14 @@ export default function PlumbingHostPanel() {
             {schedule.loads.totalDfu} DFU · {schedule.loads.peakDemandGpm} GPM
           </strong>
         </div>
+        {furnishingStats.total > 0 && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+            <span>Furnishing / SKU Fixtures</span>
+            <span style={{ color: furnishingStats.unlinked > 0 ? '#f59e0b' : '#22c55e', fontWeight: 600 }}>
+              {furnishingStats.total - furnishingStats.unlinked}/{furnishingStats.total} Plumbed
+            </span>
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.85 }}>
           <span>Main Drain / Stack</span>
           <span>
@@ -614,6 +655,14 @@ export default function PlumbingHostPanel() {
             + Fix
           </button>
         </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, opacity: 0.9 }}>
+          <input
+            type="checkbox"
+            checked={autoConnectOnPlace}
+            onChange={(e) => setAutoConnectOnPlace(e.target.checked)}
+          />
+          Auto-connect water, DWV &amp; vent pipes on place
+        </label>
         <button
           type="button"
           onClick={() => {

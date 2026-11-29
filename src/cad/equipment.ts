@@ -11,11 +11,12 @@ export function buildEquipmentCad(params: {
   equipmentKind: EquipmentKind
   capacityGal?: number
   hasDrainPan?: boolean
+  roughInOnly?: boolean
 }): Group {
-  const { equipmentKind, capacityGal = 50, hasDrainPan = true } = params
+  const { equipmentKind, capacityGal = 50, hasDrainPan = true, roughInOnly = false } = params
   const pool = createPlumbingMaterialPool()
   const g = new Group()
-  g.name = `plumbing-equipment-${equipmentKind}`
+  g.name = roughInOnly ? `plumbing-equipment-roughin-${equipmentKind}` : `plumbing-equipment-${equipmentKind}`
 
   const add = (mesh: Mesh, x: number, y: number, z: number) => {
     mesh.position.set(x, y, z)
@@ -36,8 +37,17 @@ export function buildEquipmentCad(params: {
       if (hasDrainPan) {
         add(new Mesh(new CylinderGeometry(r + 0.045, r + 0.045, 0.05, 24), pool.galvanizedSteel), 0, 0.025, 0)
       }
-      // Tank cylinder seated on pan (baseY = 0.04) or directly on floor (baseY = 0)
       const tankH = equipmentKind === 'water-heater-hpwh' ? h - 0.36 : h
+      // When linked to a placed real-world catalog water heater SKU, render only dielectric top unions +
+      // drain pan + copper T&P discharge line so zero duplicate tank cylinder Z-fights with the SKU mesh.
+      if (roughInOnly) {
+        add(new Mesh(new CylinderGeometry(0.016, 0.016, 0.16, 12), pool.pexColdBlue), 0.1, baseY + h + 0.06, 0)
+        add(new Mesh(new CylinderGeometry(0.016, 0.016, 0.16, 12), pool.pexHotRed), -0.1, baseY + h + 0.06, 0)
+        add(new Mesh(new CylinderGeometry(0.014, 0.014, 0.09, 10), pool.brass), r + 0.04, baseY + tankH * 0.78, 0).rotation.z = Math.PI / 2
+        add(new Mesh(new CylinderGeometry(0.011, 0.011, tankH * 0.72, 10), pool.copper), r + 0.08, baseY + tankH * 0.42, 0)
+        break
+      }
+      // Tank cylinder seated on pan (baseY = 0.04) or directly on floor (baseY = 0)
       const bodyMat = pool.enamelSteel
       add(new Mesh(new CylinderGeometry(r, r, tankH, 28), bodyMat), 0, baseY + tankH / 2, 0)
       // Blue trim ring

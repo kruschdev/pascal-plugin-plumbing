@@ -247,11 +247,11 @@ try {
     const pill = document.createElement('div')
     pill.id = '__walkthrough_banner'
     pill.style.cssText =
-      'position:fixed;top:52px;left:50%;transform:translateX(-50%);z-index:99999;' +
-      'padding:7px 16px;border-radius:999px;background:rgba(10,15,28,0.92);' +
-      'border:1px solid rgba(56,189,248,0.6);color:#f8fafc;font:600 13px/1.2 system-ui,sans-serif;' +
-      'box-shadow:0 8px 24px rgba(0,0,0,0.45);pointer-events:none;white-space:nowrap;'
-    pill.textContent = '1 / 5 · Pascal Editor + IPC Plumbing Plugin (Ready)'
+      'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99999;' +
+      'padding:6px 15px;border-radius:999px;background:rgba(10,15,28,0.94);' +
+      'border:1px solid rgba(56,189,248,0.65);color:#f8fafc;font:600 12.5px/1.2 system-ui,sans-serif;' +
+      'box-shadow:0 6px 20px rgba(0,0,0,0.45);pointer-events:none;white-space:nowrap;'
+    pill.textContent = '1 / 5 · Furnished Ranch + Real-World Catalog SKUs · Ready'
     document.body.appendChild(pill)
 
     const cursor = document.createElement('div')
@@ -273,7 +273,7 @@ try {
   })
   await new Promise((r) => setTimeout(r, 600))
 
-  // Pre-frame the entire 14m x 9m Residential House cleanly in a crisp 3/4 architectural overview before frame 1
+  // Pre-frame the furnished Mid-Century California Ranch tightly in a crisp 3/4 architectural overview before frame 1
   const initCanvasCenter = await page.evaluate(() => {
     const c = Array.from(document.querySelectorAll('canvas')).find(
       (x) => x.getBoundingClientRect().width > 300,
@@ -282,12 +282,14 @@ try {
     return r ? { cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) } : { cx: 920, cy: 420 }
   })
   await page.mouse.move(initCanvasCenter.cx, initCanvasCenter.cy)
-  // Frame cleanly so the 14m x 9m house fills ~80% of the 3D viewport (Mechanical Room -> Kitchen all visible)
-  await page.mouse.wheel({ deltaY: -45 })
-  await new Promise((r) => setTimeout(r, 150))
+  // Zoom in cleanly so the furnished house fills ~75-80% of the 3D viewport (fixtures & pipes razor-sharp!)
+  for (let z = 0; z < 4; z++) {
+    await page.mouse.wheel({ deltaY: -120 })
+    await new Promise((r) => setTimeout(r, 120))
+  }
   await page.mouse.down({ button: 'right' })
   for (let i = 1; i <= 5; i++) {
-    await page.mouse.move(initCanvasCenter.cx + i * 22, initCanvasCenter.cy + i * 16)
+    await page.mouse.move(initCanvasCenter.cx + i * 20, initCanvasCenter.cy + i * 14)
     await new Promise((r) => setTimeout(r, 60))
   }
   await page.mouse.up({ button: 'right' })
@@ -506,36 +508,36 @@ try {
   })
   await new Promise((r) => setTimeout(r, 600))
 
-  await setBanner('1 / 5 · Residential Floorplan (Mechanical Room, Laundry & 2x6 Wet Walls) · Ready')
+  await setBanner('1 / 5 · Furnished Ranch: Real-World Kohler Toilet, Double Vanity, Kitchen Sink, Gas Range & Fridge')
   await captureFrames(18, 90, '01_before_autopop', true)
 
-  await setBanner('1 / 5 · One-Click IPC Auto-Populate: Mechanical Core, Red/Blue PEX, Sloped DWV & Gas')
+  await setBanner('1 / 5 · One-Click IPC Auto-Populate: Water Lines, Sloped DWV, Ice Maker, Gas & Dryer Vent')
   await smoothClickButton('Auto-Populate Plumbing', false, 6, 26, '02_after_autopop')
 
   // Demonstrate System Layer toggles (briefly isolate PEX & DWV)
-  await setBanner('1 / 5 · System Layer Toggles: Isolate Red Hot PEX, Blue Cold PEX, Orange Recirc & Gold Gas')
+  await setBanner('1 / 5 · System Layer Toggles: Red Hot PEX, Blue Cold PEX, Orange Recirc, Gold Gas & 4" Dryer Vent')
   await smoothClickButton('DWV Vent Stack', false, 4, 12, '02b_pex_isolated')
   await smoothClickButton('DWV Vent Stack', false, 3, 10, '02c_all_layers')
 
   // ─── CHAPTER 2: Low Walls + X-Ray Sub-Slab 1/4"/ft Gravity DWV Orbit + 2D ──
   console.log('Recording Chapter 2: Low Walls + X-Ray Sub-Slab 1/4"/ft Gravity DWV Orbit & 2D Plan...')
-  await setBanner('2 / 5 · Low Walls Mode: Mechanical Room, Red/Blue PEX Home-Runs & Green 3" Vent Stack')
+  await setBanner('2 / 5 · Low Walls Mode: Rough-In Stub-Outs Linked to Real-World Fixtures (Zero Z-Fighting)')
   await smoothClickButton('Low Walls', true, 5, 16, '03_low_walls')
   await dragOrbit(initCanvasCenter.cx + 40, initCanvasCenter.cy, -120, -10, 10, 'right', '03b_low_walls_orbit')
   await captureFrames(8, 90, undefined, true)
 
-  // X-Ray Plumbing: peel away walls & floor slab and tilt lower so EVERY sloped 1/4"/ft below-floor ABS DWV drain & sewer exit is crystal clear!
-  await setBanner('2 / 5 · X-Ray Plumbing: Every 1/4"/ft Sloped DWV Drain & 3" Building Drain Dropping to Grade')
+  // X-Ray Plumbing: peel away walls & floor slab and zoom in cleanly so EVERY sloped 1/4"/ft below-floor ABS DWV drain & sewer exit is razor-sharp!
+  await setBanner('2 / 5 · X-Ray Plumbing: 1/4"/ft Sloped ABS Drains, Red/Blue PEX & 3" Building Drain to Grade')
   await smoothClickButton('X-Ray Plumbing', true, 5, 16, '03c_xray_plumbing')
 
   await page.mouse.move(initCanvasCenter.cx, initCanvasCenter.cy)
   await moveCursor(initCanvasCenter.cx, initCanvasCenter.cy)
-  for (let i = 0; i < 2; i++) {
-    await page.mouse.wheel({ deltaY: -85 })
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.wheel({ deltaY: -110 })
     await captureFrames(3, 80)
   }
   // Drag upward (negative dy) to pitch camera down to a dramatic 3/4 side-elevation showing the 1/4"/ft gravity slope to grade!
-  await dragOrbit(initCanvasCenter.cx + 40, initCanvasCenter.cy + 40, -130, -105, 14, 'right', '03d_xray_dwv_slope')
+  await dragOrbit(initCanvasCenter.cx + 40, initCanvasCenter.cy + 40, -130, -90, 14, 'right', '03d_xray_dwv_slope')
   await captureFrames(16, 90, undefined, true)
   await captureCleanShot('02-pascal-plumbing-xray-dwv.png', 'demo-3d-plumbing-routing.png')
 

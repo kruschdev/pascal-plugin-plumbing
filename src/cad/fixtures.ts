@@ -7,11 +7,11 @@ import { BoxGeometry, CylinderGeometry, Group, Mesh, SphereGeometry, TorusGeomet
 import type { FixtureKind } from '../ipc/tables'
 import { createPlumbingMaterialPool } from './materials'
 
-export function buildFixtureCad(params: { fixtureKind: FixtureKind }): Group {
-  const { fixtureKind } = params
+export function buildFixtureCad(params: { fixtureKind: FixtureKind; roughInOnly?: boolean }): Group {
+  const { fixtureKind, roughInOnly = false } = params
   const pool = createPlumbingMaterialPool()
   const g = new Group()
-  g.name = `plumbing-fixture-${fixtureKind}`
+  g.name = roughInOnly ? `plumbing-roughin-${fixtureKind}` : `plumbing-fixture-${fixtureKind}`
 
   const add = (mesh: Mesh, x: number, y: number, z: number) => {
     mesh.position.set(x, y, z)
@@ -19,6 +19,80 @@ export function buildFixtureCad(params: { fixtureKind: FixtureKind }): Group {
     mesh.receiveShadow = true
     g.add(mesh)
     return mesh
+  }
+
+  // Compact rough-in stub-out mode when linked to a placed real-world catalog SKU / furnishing
+  // so zero duplicate porcelain/cabinet/tub meshes Z-fight with the real fixture.
+  if (roughInOnly && fixtureKind !== 'clothes-washer' && fixtureKind !== 'hose-bibb' && fixtureKind !== 'garbage-disposal') {
+    const addAngleStop = (x: number, y: number, z: number, mat: typeof pool.pexColdBlue) => {
+      // Wall escutcheon flange + quarter-turn chrome stop body + colored PEX stub-out
+      add(new Mesh(new CylinderGeometry(0.026, 0.026, 0.008, 14), pool.chrome), x, y, z - 0.04).rotation.x = Math.PI / 2
+      add(new Mesh(new CylinderGeometry(0.011, 0.011, 0.075, 10), mat), x, y, z - 0.01).rotation.x = Math.PI / 2
+      add(new Mesh(new CylinderGeometry(0.014, 0.014, 0.032, 12), pool.chrome), x, y + 0.012, z + 0.02)
+      add(new Mesh(new BoxGeometry(0.036, 0.008, 0.014), pool.chrome), x, y + 0.028, z + 0.028)
+    }
+
+    switch (fixtureKind) {
+      case 'water-closet': {
+        // 3" PVC closet flange on floor + rear-left 1/2" cold-water angle stop (no hot water!)
+        add(new Mesh(new CylinderGeometry(0.088, 0.088, 0.016, 20), pool.pvcWhite), 0, 0.008, 0)
+        add(new Mesh(new CylinderGeometry(0.045, 0.045, 0.14, 16), pool.pvcWhite), 0, 0.07, 0)
+        addAngleStop(-0.14, 0.15, -0.22, pool.pexColdBlue)
+        return g
+      }
+      case 'lavatory':
+      case 'bar-sink':
+      case 'kitchen-sink':
+      case 'laundry-sink':
+      case 'mop-sink': {
+        const stubY = fixtureKind === 'lavatory' ? 0.53 : fixtureKind === 'mop-sink' ? 0.28 : 0.46
+        const wallZ = fixtureKind === 'kitchen-sink' || fixtureKind === 'laundry-sink' ? -0.20 : -0.18
+        // Rear DWV stub-out + hot (left) and cold (right) quarter-turn angle stops
+        add(new Mesh(new CylinderGeometry(0.024, 0.024, 0.14, 14), pool.pvcWhite), 0, stubY - 0.04, wallZ + 0.04).rotation.x = Math.PI / 2
+        add(new Mesh(new CylinderGeometry(0.036, 0.036, 0.01, 14), pool.chrome), 0, stubY - 0.04, wallZ - 0.02).rotation.x = Math.PI / 2
+        addAngleStop(-0.08, stubY, wallZ, pool.pexHotRed)
+        addAngleStop(0.08, stubY, wallZ, pool.pexColdBlue)
+        return g
+      }
+      case 'bathtub':
+      case 'shower':
+      case 'tub-shower-combo': {
+        // Floor drain waste hub + concealed brass pressure-balance rough-in valve body w/ hot & cold drops
+        add(new Mesh(new CylinderGeometry(0.042, 0.042, 0.10, 16), pool.pvcWhite), 0, 0.05, 0)
+        add(new Mesh(new CylinderGeometry(0.055, 0.055, 0.014, 16), pool.chrome), 0, 0.012, 0)
+        const valveY = fixtureKind === 'shower' ? 1.12 : 0.84
+        const valveZ = fixtureKind === 'shower' ? -0.40 : -0.32
+        add(new Mesh(new BoxGeometry(0.11, 0.08, 0.05), pool.brass), 0, valveY, valveZ)
+        add(new Mesh(new CylinderGeometry(0.009, 0.009, valveY - 0.1, 10), pool.pexHotRed), -0.08, (valveY + 0.1) / 2, valveZ)
+        add(new Mesh(new CylinderGeometry(0.009, 0.009, valveY - 0.1, 10), pool.pexColdBlue), 0.08, (valveY + 0.1) / 2, valveZ)
+        return g
+      }
+      case 'dishwasher': {
+        // Hot-water-only angle stop + indirect drain barb stub-out
+        addAngleStop(-0.08, 0.40, -0.20, pool.pexHotRed)
+        add(new Mesh(new CylinderGeometry(0.018, 0.018, 0.10, 12), pool.pvcWhite), 0.06, 0.36, -0.18).rotation.x = Math.PI / 2
+        return g
+      }
+      case 'bidet': {
+        add(new Mesh(new CylinderGeometry(0.036, 0.036, 0.10, 14), pool.pvcWhite), 0, 0.05, 0)
+        addAngleStop(-0.08, 0.20, -0.20, pool.pexHotRed)
+        addAngleStop(0.08, 0.20, -0.20, pool.pexColdBlue)
+        return g
+      }
+      case 'urinal': {
+        add(new Mesh(new CylinderGeometry(0.030, 0.030, 0.12, 14), pool.pvcWhite), 0, 0.46, -0.10).rotation.x = Math.PI / 2
+        addAngleStop(0, 0.96, -0.10, pool.pexColdBlue)
+        return g
+      }
+      case 'drinking-fountain': {
+        add(new Mesh(new CylinderGeometry(0.022, 0.022, 0.10, 12), pool.pvcWhite), 0, 0.48, -0.12).rotation.x = Math.PI / 2
+        addAngleStop(0.06, 0.56, -0.12, pool.pexColdBlue)
+        return g
+      }
+      case 'floor-drain':
+      case 'grease-interceptor':
+        break
+    }
   }
 
   switch (fixtureKind) {

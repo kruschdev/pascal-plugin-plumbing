@@ -118,6 +118,9 @@ export type PlannedEquipmentSpec = {
   hasTpDischarge?: boolean
   hasExpansionTank?: boolean
   electricalDemand?: ElectricalPowerDemand | null
+  furnishingSourceId?: string
+  catalogSku?: string
+  roughInOnly?: boolean
 }
 
 export type PlannedManifoldSpec = {
@@ -150,6 +153,9 @@ export type PlannedFixtureSpec = {
   hasVacuumBreaker: boolean
   hasPTrap: boolean
   electricalDemand?: ElectricalPowerDemand | null
+  furnishingSourceId?: string
+  catalogSku?: string
+  roughInOnly?: boolean
 }
 
 export type PlannedPipeRunSpec = {
@@ -187,35 +193,365 @@ export type PlumbingAutoPopulatePlan = {
   summary: string
 }
 
-function inferFixtureKindFromPascalItem(node: SceneNodeLike): FixtureKind | null {
-  const hay = `${node.name ?? ''} ${String(node.assetId ?? '')} ${String(node.category ?? '')} ${String(node.kind ?? '')}`.toLowerCase()
-  // Exclude bathroom decor/accessories and outdoor decorative fountains that share fixture keywords
+export type FurnishingPlumbingRole =
+  | {
+      role: 'fixture'
+      fixtureKind: FixtureKind
+      basins: 1 | 2
+      priority: 1 | 2
+      widthM: number
+      sku?: string
+      label: string
+    }
+  | {
+      role: 'water-heater'
+      equipmentKind:
+        | 'water-heater-tank-electric'
+        | 'water-heater-tank-gas'
+        | 'water-heater-tankless-gas'
+        | 'water-heater-hpwh'
+      capacityGal: number
+      sku?: string
+      label: string
+    }
+  | {
+      role: 'manifold'
+      portCount: number
+      sku?: string
+      label: string
+    }
+  | {
+      role: 'gas-appliance'
+      btuh: number
+      sku?: string
+      label: string
+    }
+  | {
+      role: 'ice-maker'
+      wsfuCold: number
+      sku?: string
+      label: string
+    }
+  | {
+      role: 'dryer'
+      isGas: boolean
+      sku?: string
+      label: string
+    }
+
+const FURNISHING_DISCOVERY_NODE_TYPES = new Set([
+  'item',
+  'cabinet',
+  'procedural-item',
+  'catalog:sku-item',
+  'furnishings:item',
+  'furnishings:electronics',
+])
+
+function rotateLocal2D(cx: number, cz: number, lx: number, lz: number, rot: number): [number, number] {
+  const cos = Math.cos(rot)
+  const sin = Math.sin(rot)
+  return [round2(cx + lx * cos + lz * sin), round2(cz - lx * sin + lz * cos)]
+}
+
+/**
+ * Compute rotation-aware cold or hot supply stub-out world coordinates for a fixture so
+ * N/S/E/W-facing fixtures always receive properly aligned side-by-side angle-stop connections.
+ */
+export function getFixtureSupplyPoint(
+  fix: Pick<PlannedFixtureSpec, 'fixtureKind' | 'position' | 'rotation'>,
+  side: 'cold' | 'hot',
+): Vec3 {
+  const rot = typeof fix.rotation === 'number' && Number.isFinite(fix.rotation) ? fix.rotation : 0
+  if (fix.fixtureKind === 'hose-bibb') {
+    const [px, pz] = rotateLocal2D(fix.position[0], fix.position[2], 0, -0.14, rot)
+    return [px, fix.position[1], pz]
+  }
+  if (fix.fixtureKind === 'water-closet') {
+    // Standard US rear-left toilet cold angle stop (-0.12m local X, -0.16m local Z)
+    const [px, pz] = rotateLocal2D(fix.position[0], fix.position[2], -0.12, -0.16, rot)
+    return [px, fix.position[1], pz]
+  }
+  const lx = side === 'cold' ? 0.08 : -0.08
+  const [px, pz] = rotateLocal2D(fix.position[0], fix.position[2], lx, 0, rot)
+  return [px, fix.position[1], pz]
+}
+
+function resolveNodeWidthMeters(node: SceneNodeLike, fallbackM: number): number {
+  if (typeof node.widthM === 'number' && Number.isFinite(node.widthM) && node.widthM > 0.2) {
+    return node.widthM
+  }
+  const dimsMm = node.dimensionsMm as ReadonlyArray<number> | undefined
+  if (Array.isArray(dimsMm) && typeof dimsMm[0] === 'number' && dimsMm[0] > 200) {
+    return dimsMm[0] / 1000
+  }
+  const name = String(node.name ?? '')
+  const inMatch = name.match(/\b(\d{2})\s*(?:"|in\b|-?inch)/i)
+  if (inMatch) {
+    const inches = Number(inMatch[1])
+    if (inches >= 18 && inches <= 96) return round2(inches * 0.0254)
+  }
+  return fallbackM
+}
+
+/**
+ * Inspect any native Pascal `item`/`cabinet`/`procedural-item`, `@kruschdev/pascal-plugin-catalog`
+ * `catalog:sku-item`, or `@kruschdev/pascal-plugin-furnishings` node and classify its plumbing role
+ * (fixture, water heater, PEX manifold, fuel-gas range/dryer, refrigerator ice-maker, or dryer vent).
+ */
+export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): FurnishingPlumbingRole | null {
+  if (node.visible === false || !FURNISHING_DISCOVERY_NODE_TYPES.has(node.type)) return null
+
+  const meta = (node.metadata as Record<string, unknown> | undefined) ?? undefined
+  const sku = typeof node.sku === 'string' && node.sku.trim() ? node.sku.trim() : undefined
+  const recipeId = String(node.customRecipeId ?? meta?.recipeId ?? '').trim().toLowerCase()
+  const trade = String(node.customTrade ?? meta?.trade ?? '').trim().toLowerCase()
+  const rawName = String(node.name ?? (node.asset as { name?: string } | undefined)?.name ?? '').trim()
+  const hay = `${rawName} ${sku ?? ''} ${recipeId} ${String(node.assetId ?? '')} ${String(node.category ?? '')} ${String(node.kind ?? '')} ${String(node.itemKind ?? '')}`.toLowerCase()
+
+  // Strict negative guards: never misclassify lighting bars ("Vanity Bar"), non-sink cabinets,
+  // structural/fenestration/surface SKUs, furniture, electronics, or bath decor as plumbing fixtures.
   if (
-    /\brug\b|\bmat\b|towel|curtain|paper|\broll\b|brush|holder|caddy|soap|dispenser|sculpture|statue|ornate|mirror|\bshelf\b/.test(
+    trade === 'lighting' ||
+    trade === 'surfaces' ||
+    trade === 'structural' ||
+    trade === 'fenestration' ||
+    trade === 'outdoor' ||
+    trade === 'electrical' ||
+    trade === 'hvac' ||
+    recipeId.startsWith('lighting-') ||
+    recipeId.startsWith('surfaces-') ||
+    recipeId.startsWith('structural-') ||
+    recipeId.startsWith('door-') ||
+    recipeId.startsWith('window-') ||
+    recipeId.startsWith('outdoor-') ||
+    recipeId === 'cabinet-base-shaker' ||
+    recipeId === 'cabinet-drawer-base' ||
+    recipeId === 'cabinet-wall-shaker' ||
+    recipeId === 'cabinet-tall-pantry' ||
+    recipeId === 'millwork-stair-flight' ||
+    (recipeId === 'cabinet-kitchen-island' && !/\bsink\b|wet.?bar|prep.?sink/.test(hay))
+  ) {
+    return null
+  }
+  if (
+    /\b(sconce|chandelier|pendant|vanity\s*(?:bar|light)|ceiling\s*fan|lantern|lamp|recessed|under[- ]?cabinet)\b/.test(
       hay,
     )
   ) {
     return null
   }
-  if (/toilet|water.?closet|\bwc\b/.test(hay)) return 'water-closet'
-  if (/urinal/.test(hay)) return 'urinal'
-  if (/bidet/.test(hay)) return 'bidet'
-  if (/tub.*shower|shower.*tub|(?:bath|tub|shower).{0,16}combo|combo.{0,16}(?:bath|tub|shower)/.test(hay)) {
-    return 'tub-shower-combo'
+  if (
+    /\brug\b|\bmat\b|towel|curtain|paper|\broll\b|brush|holder|caddy|soap|dispenser|sculpture|statue|ornate|mirror|\bshelf\b|hamper|basket|plant|planter|artwork|pillow|\bsofa\b|\bchair\b|\bdesk\b|nightstand|dresser|bookcase|\btv\b|television|speaker|monitor|laptop|projector/.test(
+      hay,
+    )
+  ) {
+    return null
   }
-  if (/bathtub|soaking.?tub|\btub\b/.test(hay)) return 'bathtub'
-  if (/shower/.test(hay)) return 'shower'
-  if (/kitchen.?sink/.test(hay)) return 'kitchen-sink'
-  if (/laundry.?sink|utility.?sink|mop.?sink/.test(hay)) return /mop/.test(hay) ? 'mop-sink' : 'laundry-sink'
-  if (/bar.?sink/.test(hay)) return 'bar-sink'
-  if (/vanity|lavatory|basin|bathroom.?sink|\bsink\b/.test(hay)) return 'lavatory'
-  if (/dishwasher/.test(hay)) return 'dishwasher'
-  if (/washing.?machine|clothes.?washer|\bwasher\b/.test(hay)) return 'clothes-washer'
-  if (/disposal|disposer/.test(hay)) return 'garbage-disposal'
-  if (/floor.?drain/.test(hay)) return 'floor-drain'
-  if (/grease.?(?:trap|interceptor)/.test(hay)) return 'grease-interceptor'
-  if (/hose.?bib|spigot|sillcock/.test(hay)) return 'hose-bibb'
-  return null
+
+  // 1. Real-world Water Heater SKU (`fixture-water-heater`, Rheem/AO Smith, etc.)
+  if (
+    recipeId === 'fixture-water-heater' ||
+    (sku && /^(AOS-GCR|RHM-PROPH|RHM-XE|RHM-XG)/i.test(sku)) ||
+    /\bwater.?heater\b/.test(hay)
+  ) {
+    const equipmentKind:
+      | 'water-heater-tank-electric'
+      | 'water-heater-tank-gas'
+      | 'water-heater-tankless-gas'
+      | 'water-heater-hpwh' = /hpwh|heat.?pump|proph/.test(hay)
+      ? 'water-heater-hpwh'
+      : /tankless/.test(hay)
+        ? 'water-heater-tankless-gas'
+        : /\bgas\b|gcr|xg\d/.test(hay)
+          ? 'water-heater-tank-gas'
+          : 'water-heater-tank-electric'
+    const galMatch = hay.match(/\b(\d{2,3})\s*-?\s*gal/) ?? (sku ? sku.match(/(?:gcr|proph|xe|xg)(\d{2})/i) : null)
+    const capacityGal = galMatch ? Math.max(20, Math.min(200, Number(galMatch[1]))) : 50
+    return {
+      role: 'water-heater',
+      equipmentKind,
+      capacityGal,
+      ...(sku ? { sku } : {}),
+      label: rawName || 'Water Heater',
+    }
+  }
+
+  // 2. Real-world PEX Manifold SKU (`plumbing-pex-manifold`, Sioux Chief)
+  if (recipeId === 'plumbing-pex-manifold' || (sku && /^SC-PEX-MAN/i.test(sku))) {
+    const portMatch = hay.match(/\b(\d{1,2})\s*-?\s*port/) ?? (sku ? sku.match(/MAN(\d{1,2})/i) : null)
+    const portCount = portMatch ? Math.max(4, Math.min(36, Number(portMatch[1]))) : 12
+    return {
+      role: 'manifold',
+      portCount,
+      ...(sku ? { sku } : {}),
+      label: rawName || 'PEX Distribution Manifold',
+    }
+  }
+
+  // 3. Gas Range / Cooktop -> IFGC Fuel-Gas Target (65 kBTU/hr)
+  if (
+    (recipeId === 'appliance-range-30in' || /\b(?:gas\s*(?:range|stove|cooktop|oven)|slide-in\s*gas\s*range)\b/.test(hay)) &&
+    /\bgas\b/.test(hay) &&
+    !/\b(electric|induction|microwave)\b/.test(hay)
+  ) {
+    return {
+      role: 'gas-appliance',
+      btuh: 65000,
+      ...(sku ? { sku } : {}),
+      label: rawName || 'Gas Range',
+    }
+  }
+
+  // 4. French-Door Refrigerator -> 1/2" Cold-Water Ice-Maker Supply Line (no hot, no drain)
+  if (recipeId === 'appliance-french-fridge' || /\b(?:refrigerator|fridge|ice.?maker)\b/.test(hay)) {
+    return {
+      role: 'ice-maker',
+      wsfuCold: 0.5,
+      ...(sku ? { sku } : {}),
+      label: rawName || 'Refrigerator Ice Maker',
+    }
+  }
+
+  // 5. Dedicated Clothes Dryer (NOT a washer or washer-dryer combo) -> 4" Rigid Dryer Vent (+ gas if gas dryer)
+  // Check name/SKU directly so shared recipeId `appliance-washer-dryer` never masks dedicated dryer SKUs like LG-DLEX4000B.
+  const nameAndSku = `${rawName} ${sku ?? ''}`.toLowerCase()
+  if (
+    (/\bdryer\b/.test(nameAndSku) && !/\bwasher\b|washing/.test(nameAndSku)) ||
+    Boolean(sku && /^(LG-DLEX|LG-DLGX|SAM-DVE|SAM-DVG|WHP-WED|WHP-WGD)/i.test(sku))
+  ) {
+    return {
+      role: 'dryer',
+      isGas: /\bgas\b|dlgx|dvg|wgd/.test(nameAndSku),
+      ...(sku ? { sku } : {}),
+      label: rawName || 'Clothes Dryer',
+    }
+  }
+
+  // 6. Authoritative Catalog Recipe Fixture Mapping (before generic keyword fallback)
+  if (recipeId === 'fixture-toilet-two-piece') {
+    return { role: 'fixture', fixtureKind: 'water-closet', basins: 1, priority: 2, widthM: resolveNodeWidthMeters(node, 0.45), ...(sku ? { sku } : {}), label: rawName || 'Toilet' }
+  }
+  if (recipeId === 'cabinet-vanity-sink') {
+    const isDouble = /double.?basin|double.?sink|dual.?basin|dual.?vanity/.test(hay) || Boolean(sku && /-\d{2}D$/i.test(sku))
+    return {
+      role: 'fixture',
+      fixtureKind: 'lavatory',
+      basins: isDouble ? 2 : 1,
+      priority: 2,
+      widthM: resolveNodeWidthMeters(node, isDouble ? 1.22 : 0.76),
+      ...(sku ? { sku } : {}),
+      label: rawName || 'Bathroom Vanity',
+    }
+  }
+  if (recipeId === 'fixture-kitchen-sink') {
+    return { role: 'fixture', fixtureKind: 'kitchen-sink', basins: 1, priority: 2, widthM: resolveNodeWidthMeters(node, 0.84), ...(sku ? { sku } : {}), label: rawName || 'Kitchen Sink' }
+  }
+  if (recipeId === 'cabinet-sink-base-farmhouse') {
+    return { role: 'fixture', fixtureKind: 'kitchen-sink', basins: 1, priority: 1, widthM: resolveNodeWidthMeters(node, 0.91), ...(sku ? { sku } : {}), label: rawName || 'Sink Base Cabinet' }
+  }
+  if (recipeId === 'fixture-alcove-bathtub') {
+    const kind: FixtureKind = /combo|shower/.test(hay) ? 'tub-shower-combo' : 'bathtub'
+    return { role: 'fixture', fixtureKind: kind, basins: 1, priority: 2, widthM: resolveNodeWidthMeters(node, 1.52), ...(sku ? { sku } : {}), label: rawName || 'Alcove Bathtub' }
+  }
+  if (recipeId === 'fixture-walkin-shower') {
+    return { role: 'fixture', fixtureKind: 'shower', basins: 1, priority: 2, widthM: resolveNodeWidthMeters(node, 1.22), ...(sku ? { sku } : {}), label: rawName || 'Walk-In Shower' }
+  }
+  if (recipeId === 'appliance-washer-dryer') {
+    return { role: 'fixture', fixtureKind: 'clothes-washer', basins: 1, priority: 2, widthM: resolveNodeWidthMeters(node, 0.69), ...(sku ? { sku } : {}), label: rawName || 'Front-Load Washer' }
+  }
+
+  // 7. Generic keyword fallback (native Pascal items/cabinets + custom SKUs)
+  let kind: FixtureKind | null = null
+  if (/toilet|water.?closet|\bwc\b/.test(hay)) kind = 'water-closet'
+  else if (/urinal/.test(hay)) kind = 'urinal'
+  else if (/bidet/.test(hay)) kind = 'bidet'
+  else if (/tub.*shower|shower.*tub|(?:bath|tub|shower).{0,16}combo|combo.{0,16}(?:bath|tub|shower)/.test(hay)) {
+    kind = 'tub-shower-combo'
+  } else if (/bathtub|soaking.?tub|\btub\b/.test(hay)) kind = 'bathtub'
+  else if (/shower/.test(hay)) kind = 'shower'
+  else if (/kitchen.?sink|sink.?base/.test(hay)) kind = 'kitchen-sink'
+  else if (/laundry.?sink|utility.?sink|mop.?sink/.test(hay)) kind = /mop/.test(hay) ? 'mop-sink' : 'laundry-sink'
+  else if (/bar.?sink/.test(hay)) kind = 'bar-sink'
+  else if (/vanity|lavatory|basin|bathroom.?sink|\bsink\b/.test(hay)) kind = 'lavatory'
+  else if (/dishwasher/.test(hay)) kind = 'dishwasher'
+  else if (/washing.?machine|clothes.?washer|\bwasher\b/.test(hay)) kind = 'clothes-washer'
+  else if (/disposal|disposer/.test(hay)) kind = 'garbage-disposal'
+  else if (/floor.?drain/.test(hay)) kind = 'floor-drain'
+  else if (/grease.?(?:trap|interceptor)/.test(hay)) kind = 'grease-interceptor'
+  else if (/hose.?bib|spigot|sillcock/.test(hay)) kind = 'hose-bibb'
+
+  if (!kind) return null
+  const isDoubleLav = kind === 'lavatory' && /double.?basin|double.?sink|dual.?basin|dual.?vanity/.test(hay)
+  return {
+    role: 'fixture',
+    fixtureKind: kind,
+    basins: isDoubleLav ? 2 : 1,
+    priority: /sink.?base/.test(hay) ? 1 : 2,
+    widthM: resolveNodeWidthMeters(node, FIXTURE_SPECS[kind].dimensionsM[0]),
+    ...(sku ? { sku } : {}),
+    label: rawName || FIXTURE_SPECS[kind].label,
+  }
+}
+
+/**
+ * Count real-world catalog/furnishing plumbing fixtures & appliances on a level and how many
+ * are still waiting to be connected to the plumbing network.
+ */
+export function countDetectedFurnishingFixtures(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId: string | null = null,
+): { total: number; unlinked: number } {
+  const linkedSourceIds = new Set<string>()
+  const existingFixtures: Array<{ kind: FixtureKind; x: number; z: number }> = []
+  for (const n of Object.values(nodes)) {
+    if (!belongsToLevel(nodes, n, levelId)) continue
+    if (typeof n.furnishingSourceId === 'string' && n.furnishingSourceId) {
+      linkedSourceIds.add(n.furnishingSourceId)
+    }
+    if (n.type === 'plumbing:pipe-run' && typeof n.targetNodeId === 'string' && n.targetNodeId) {
+      linkedSourceIds.add(n.targetNodeId)
+    }
+    if (n.type === 'plumbing:pipe-run' && typeof n.sourceNodeId === 'string' && n.sourceNodeId) {
+      linkedSourceIds.add(n.sourceNodeId)
+    }
+    if (
+      n.type === 'plumbing:fixture' &&
+      typeof n.fixtureKind === 'string' &&
+      Array.isArray(n.position) &&
+      n.position.length >= 3
+    ) {
+      existingFixtures.push({
+        kind: n.fixtureKind as FixtureKind,
+        x: Number(n.position[0]),
+        z: Number(n.position[2]),
+      })
+    }
+  }
+  let total = 0
+  let unlinked = 0
+  for (const n of Object.values(nodes)) {
+    if (!belongsToLevel(nodes, n, levelId)) continue
+    const role = inferCatalogOrFurnishingPlumbingRole(n)
+    if (!role) continue
+    total += 1
+    if (linkedSourceIds.has(n.id)) continue
+    // Co-located same-kind fixture (e.g. sink-base cabinet directly under an apron kitchen sink) is already covered
+    if (
+      role.role === 'fixture' &&
+      Array.isArray(n.position) &&
+      n.position.length >= 3 &&
+      existingFixtures.some(
+        (ef) =>
+          ef.kind === role.fixtureKind &&
+          Math.hypot(ef.x - Number(n.position![0]), ef.z - Number(n.position![2])) < 0.65,
+      )
+    ) {
+      continue
+    }
+    unlinked += 1
+  }
+  return { total, unlinked }
 }
 
 function defaultFixturesForRoom(room: RoomPolygon2D): FixtureKind[] {
@@ -337,9 +673,6 @@ export function planPlumbingAutoPopulate(
       })
     }
   }
-  const hasGasWaterHeater =
-    waterHeaterKind === 'water-heater-tank-gas' || waterHeaterKind === 'water-heater-tankless-gas'
-  const includeFuelGas = options.includeFuelGas ?? (hasGasWaterHeater || sceneGasAppliances.length > 0)
 
   const walls = extractWallSegments(nodes, levelId)
   const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
@@ -550,12 +883,64 @@ export function planPlumbingAutoPopulate(
   const nextFixId = () => allocId('plumbfix_auto', 'fix')
   const nextPipeId = () => allocId('plumbpipe_auto', 'pipe')
 
-  // 1. Discover placed Pascal fixtures (`item` / `cabinet`) first
-  const placedFixtures: Array<{ kind: FixtureKind; pos: Vec3; roomName: string; roomId?: string; rot: number; wallId?: string }> = []
+  // 1. Discover placed real-world catalog SKUs (`catalog:sku-item`), furnishings (`furnishings:*`),
+  //    and native Pascal `item` / `cabinet` / `procedural-item` fixtures, appliances & mechanical units first.
+  type PlacedFixtureCandidate = {
+    kind: FixtureKind
+    pos: Vec3
+    roomName: string
+    roomId?: string
+    rot: number
+    wallId?: string
+    priority: 1 | 2
+    furnishingSourceId: string
+    catalogSku?: string
+    labelSuffix?: string
+  }
+  const rawPlacedFixtures: PlacedFixtureCandidate[] = []
+  let placedWaterHeaterSku: {
+    sourceId: string
+    equipmentKind:
+      | 'water-heater-tank-electric'
+      | 'water-heater-tank-gas'
+      | 'water-heater-tankless-gas'
+      | 'water-heater-hpwh'
+    capacityGal: number
+    pos: Vec3
+    rot: number
+    roomName: string
+    sku?: string
+    label: string
+  } | null = null
+  let placedManifoldSku: {
+    sourceId: string
+    portCount: number
+    pos: Vec3
+    rot: number
+    sku?: string
+  } | null = null
+  const discoveredIceMakers: Array<{
+    sourceId: string
+    name: string
+    pos: Vec3
+    rot: number
+    wsfuCold: number
+    roomName: string
+    sku?: string
+  }> = []
+  const discoveredDryers: Array<{
+    sourceId: string
+    name: string
+    pos: Vec3
+    rot: number
+    isGas: boolean
+    roomName: string
+  }> = []
+
   for (const n of Object.values(nodes)) {
-    if ((n.type !== 'item' && n.type !== 'cabinet') || !belongsToLevel(nodes, n, levelId)) continue
-    const kind = inferFixtureKindFromPascalItem(n)
-    if (!kind) continue
+    if (!belongsToLevel(nodes, n, levelId)) continue
+    const role = inferCatalogOrFurnishingPlumbingRole(n)
+    if (!role) continue
     if (!Array.isArray(n.position) || n.position.length < 3) continue
     let rawPx = Number(n.position[0])
     let rawPz = Number(n.position[2])
@@ -583,28 +968,157 @@ export function planPlumbingAutoPopulate(
       continue
     }
     const room = indoorRooms.find((r) => pointInPolygon2D(rawPx, rawPz, r.polygon))
-    const [px, pz] = nudgeOffFloorGirder(rawPx, rawPz, 0.14, undefined, room?.polygon)
     const nearWall = hostWall
-      ? { wall: hostWall, t: 0.5, point: [px, pz] as const, distanceM: 0 }
-      : nearestWallToPoint(px, pz, walls)
-    const spec = FIXTURE_SPECS[kind]
+      ? { wall: hostWall, t: 0.5, point: [rawPx, rawPz] as const, distanceM: 0 }
+      : nearestWallToPoint(rawPx, rawPz, walls)
     const rot =
-      typeof n.rotation === 'number'
+      typeof n.rotation === 'number' && Number.isFinite(n.rotation)
         ? n.rotation
-        : Array.isArray(n.rotation) && n.rotation.length >= 2
+        : Array.isArray(n.rotation) && n.rotation.length >= 2 && Number.isFinite(Number(n.rotation[1]))
           ? Number(n.rotation[1])
           : nearWall && room
             ? yawFacingRoom(nearWall.wall, room.centroid)
             : 0
-    placedFixtures.push({
-      kind,
-      pos: [round2(px), spec.roughInHeightM, round2(pz)],
-      roomName: room?.name ?? 'Main',
-      roomId: room?.id,
-      rot,
-      wallId: nearWall?.wall.id,
-    })
+    const roomLabel = room?.name ?? (typeof n.roomName === 'string' && n.roomName.trim() ? n.roomName.trim() : 'Main')
+
+    if (role.role === 'water-heater') {
+      if (!placedWaterHeaterSku) {
+        const [whX, whZ] = nudgeOffFloorGirder(rawPx, rawPz, 0.25, undefined, room?.polygon)
+        placedWaterHeaterSku = {
+          sourceId: n.id,
+          equipmentKind: role.equipmentKind,
+          capacityGal: role.capacityGal,
+          pos: [round2(whX), 0, round2(whZ)],
+          rot,
+          roomName: roomLabel,
+          ...(role.sku ? { sku: role.sku } : {}),
+          label: role.label,
+        }
+      }
+      continue
+    }
+
+    if (role.role === 'manifold') {
+      if (!placedManifoldSku) {
+        placedManifoldSku = {
+          sourceId: n.id,
+          portCount: role.portCount,
+          pos: [round2(rawPx), 1.35, round2(rawPz)],
+          rot,
+          ...(role.sku ? { sku: role.sku } : {}),
+        }
+      }
+      continue
+    }
+
+    if (role.role === 'gas-appliance') {
+      const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
+      const [cx, cz] = walls.length > 0 ? clampToBoundsXZ(gx, gz, 0.12) : [gx, gz]
+      sceneGasAppliances.push({
+        id: n.id,
+        name: role.sku ? `${roomLabel} ${role.label} [${role.sku}]` : `${roomLabel} ${role.label}`,
+        pos: [cx, 0.45, cz],
+        btuh: role.btuh,
+      })
+      continue
+    }
+
+    if (role.role === 'ice-maker') {
+      const [ix, iz] = rotateLocal2D(rawPx, rawPz, 0, -0.24, rot)
+      const [cx, cz] = walls.length > 0 ? clampToBoundsXZ(ix, iz, 0.12) : [ix, iz]
+      discoveredIceMakers.push({
+        sourceId: n.id,
+        name: role.sku ? `${roomLabel} Refrigerator Ice Maker [${role.sku}]` : `${roomLabel} Refrigerator Ice Maker`,
+        pos: [cx, 0.45, cz],
+        rot,
+        wsfuCold: role.wsfuCold,
+        roomName: roomLabel,
+        ...(role.sku ? { sku: role.sku } : {}),
+      })
+      continue
+    }
+
+    if (role.role === 'dryer') {
+      discoveredDryers.push({
+        sourceId: n.id,
+        name: role.label,
+        pos: [round2(rawPx), 0.35, round2(rawPz)],
+        rot,
+        isGas: role.isGas,
+        roomName: roomLabel,
+      })
+      if (role.isGas) {
+        const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
+        const [cx, cz] = walls.length > 0 ? clampToBoundsXZ(gx, gz, 0.12) : [gx, gz]
+        sceneGasAppliances.push({
+          id: n.id,
+          name: `${roomLabel} Gas Dryer`,
+          pos: [cx, 0.45, cz],
+          btuh: 22000,
+        })
+      }
+      continue
+    }
+
+    // Fixture role (single basin or double-basin vanity)
+    const spec = FIXTURE_SPECS[role.fixtureKind]
+    if (role.basins === 2) {
+      const halfSpan = Math.min(0.42, Math.max(0.24, role.widthM * 0.25))
+      const sides: ReadonlyArray<{ sign: -1 | 1; suffix: string }> = [
+        { sign: -1, suffix: 'Left Basin' },
+        { sign: 1, suffix: 'Right Basin' },
+      ]
+      for (const s of sides) {
+        const [bx, bz] = rotateLocal2D(rawPx, rawPz, s.sign * halfSpan, 0, rot)
+        const [px, pz] = nudgeOffFloorGirder(bx, bz, 0.12, undefined, room?.polygon)
+        rawPlacedFixtures.push({
+          kind: role.fixtureKind,
+          pos: [round2(px), spec.roughInHeightM, round2(pz)],
+          roomName: roomLabel,
+          roomId: room?.id,
+          rot,
+          wallId: nearWall?.wall.id,
+          priority: role.priority,
+          furnishingSourceId: n.id,
+          ...(role.sku ? { catalogSku: role.sku } : {}),
+          labelSuffix: s.suffix,
+        })
+      }
+    } else {
+      const [px, pz] = nudgeOffFloorGirder(rawPx, rawPz, 0.14, undefined, room?.polygon)
+      rawPlacedFixtures.push({
+        kind: role.fixtureKind,
+        pos: [round2(px), spec.roughInHeightM, round2(pz)],
+        roomName: roomLabel,
+        roomId: room?.id,
+        rot,
+        wallId: nearWall?.wall.id,
+        priority: role.priority,
+        furnishingSourceId: n.id,
+        ...(role.sku ? { catalogSku: role.sku } : {}),
+      })
+    }
   }
+
+  // De-duplicate co-located same-kind placed fixtures (e.g. apron `fixture-kitchen-sink` resting on
+  // `cabinet-sink-base-farmhouse` within 0.65m -> keep higher-priority sink SKU, never double-plumb!).
+  rawPlacedFixtures.sort((a, b) => b.priority - a.priority)
+  const placedFixtures: PlacedFixtureCandidate[] = []
+  for (const cand of rawPlacedFixtures) {
+    const dup = placedFixtures.some(
+      (existing) =>
+        existing.kind === cand.kind &&
+        existing.furnishingSourceId !== cand.furnishingSourceId &&
+        Math.hypot(existing.pos[0] - cand.pos[0], existing.pos[2] - cand.pos[2]) < 0.65,
+    )
+    if (!dup) placedFixtures.push(cand)
+  }
+
+  const resolvedWaterHeaterKind =
+    options.waterHeaterKind ?? placedWaterHeaterSku?.equipmentKind ?? waterHeaterKind
+  const hasGasWaterHeater =
+    resolvedWaterHeaterKind === 'water-heater-tank-gas' || resolvedWaterHeaterKind === 'water-heater-tankless-gas'
+  const includeFuelGas = options.includeFuelGas ?? (hasGasWaterHeater || sceneGasAppliances.length > 0)
 
   // 2. Supplement wet rooms that lack placed Pascal items (or fallback residential core if empty scene)
   const existingKindsByRoomKey = new Map<string, FixtureKind[]>()
@@ -660,9 +1174,11 @@ export function planPlumbingAutoPopulate(
   for (const pf of placedFixtures) {
     const spec = FIXTURE_SPECS[pf.kind]
     const wsfu = getFixtureWsfu(pf.kind, occupancy)
+    const suffixPart = pf.labelSuffix ? ` (${pf.labelSuffix})` : ''
+    const skuPart = pf.catalogSku ? ` [${pf.catalogSku}]` : ''
     fixtures.push({
       id: nextFixId(),
-      name: `${pf.roomName} ${spec.label}`,
+      name: `${pf.roomName} ${spec.label}${suffixPart}${skuPart}`,
       fixtureKind: pf.kind,
       position: pf.pos,
       rotation: pf.rot,
@@ -679,6 +1195,9 @@ export function planPlumbingAutoPopulate(
       hasVacuumBreaker: pf.kind === 'hose-bibb',
       hasPTrap: spec.needsPTrap,
       electricalDemand: getFixtureElectricalDemand(pf.kind),
+      furnishingSourceId: pf.furnishingSourceId,
+      ...(pf.catalogSku ? { catalogSku: pf.catalogSku } : {}),
+      roughInOnly: true,
     })
   }
 
@@ -694,12 +1213,27 @@ export function planPlumbingAutoPopulate(
           existingInRoom.splice(idx, 1)
           return false
         }
+        // Smart bath dedup: a placed alcove bathtub or walk-in shower satisfies a generic tub-shower-combo default,
+        // and a placed tub-shower-combo satisfies a standalone bathtub/shower default.
+        if (k === 'tub-shower-combo') {
+          const altIdx = existingInRoom.findIndex((e) => e === 'bathtub' || e === 'shower')
+          if (altIdx >= 0) {
+            existingInRoom.splice(altIdx, 1)
+            return false
+          }
+        }
+        if ((k === 'bathtub' || k === 'shower') && existingInRoom.includes('tub-shower-combo')) {
+          return false
+        }
         return true
       })
       if (missing.length === 0) continue
 
       const nearWall = nearestWallToPoint(room.centroid[0], room.centroid[1], walls)
       const count = missing.length
+      const placedKitchenSinkInRoom = fixtures.find(
+        (f) => f.fixtureKind === 'kitchen-sink' && f.roomName === room.name && f.furnishingSourceId,
+      )
 
       for (let i = 0; i < count; i++) {
         const kind = missing[i]!
@@ -711,6 +1245,80 @@ export function planPlumbingAutoPopulate(
         let pz = room.centroid[1]
         let chosenWall = nearWall?.wall
         let rot = chosenWall ? yawFacingRoom(chosenWall, room.centroid) : 0
+
+        // Tuck garbage disposal directly beneath a placed real-world kitchen sink and place dishwasher neatly beside it
+        if (kind === 'garbage-disposal' && placedKitchenSinkInRoom) {
+          fixtures.push({
+            id: nextFixId(),
+            name: `${room.name} ${spec.label}`,
+            fixtureKind: kind,
+            position: [placedKitchenSinkInRoom.position[0], spec.roughInHeightM, placedKitchenSinkInRoom.position[2]],
+            rotation: placedKitchenSinkInRoom.rotation,
+            roomName: room.name,
+            wallId: placedKitchenSinkInRoom.wallId,
+            dfu: getFixtureDfu(kind, codeEdition),
+            wsfuCold: wsfu.cold,
+            wsfuHot: wsfu.hot,
+            wsfuTotal: wsfu.total,
+            trapSize: spec.minTrapIn,
+            drainSize: spec.minDrainIn,
+            ventSize: spec.minVentIn,
+            supplySize: spec.supplySizeIn,
+            hasVacuumBreaker: false,
+            hasPTrap: spec.needsPTrap,
+            electricalDemand: getFixtureElectricalDemand(kind),
+          })
+          continue
+        }
+        if (kind === 'dishwasher' && placedKitchenSinkInRoom) {
+          const [dwLeftX, dwLeftZ] = rotateLocal2D(
+            placedKitchenSinkInRoom.position[0],
+            placedKitchenSinkInRoom.position[2],
+            -0.68,
+            0,
+            placedKitchenSinkInRoom.rotation,
+          )
+          const [dwRightX, dwRightZ] = rotateLocal2D(
+            placedKitchenSinkInRoom.position[0],
+            placedKitchenSinkInRoom.position[2],
+            0.68,
+            0,
+            placedKitchenSinkInRoom.rotation,
+          )
+          const dwCand = [
+            [dwRightX, dwRightZ] as const,
+            [dwLeftX, dwLeftZ] as const,
+          ].find(
+            ([cx, cz]) =>
+              (room.polygon.length < 3 || pointInPolygon2D(cx, cz, room.polygon)) &&
+              !hitsAnyObstacleXZ(cx, cz, 0.24) &&
+              !hitsAnyWallOpeningXZ(cx, cz, 0.2, false) &&
+              !fixtures.some((f) => Math.hypot(cx - f.position[0], cz - f.position[2]) < 0.45),
+          )
+          if (dwCand) {
+            fixtures.push({
+              id: nextFixId(),
+              name: `${room.name} ${spec.label}`,
+              fixtureKind: kind,
+              position: [dwCand[0], spec.roughInHeightM, dwCand[1]],
+              rotation: placedKitchenSinkInRoom.rotation,
+              roomName: room.name,
+              wallId: placedKitchenSinkInRoom.wallId,
+              dfu: getFixtureDfu(kind, codeEdition),
+              wsfuCold: wsfu.cold,
+              wsfuHot: wsfu.hot,
+              wsfuTotal: wsfu.total,
+              trapSize: spec.minTrapIn,
+              drainSize: spec.minDrainIn,
+              ventSize: spec.minVentIn,
+              supplySize: spec.supplySizeIn,
+              hasVacuumBreaker: false,
+              hasPTrap: spec.needsPTrap,
+              electricalDemand: getFixtureElectricalDemand(kind),
+            })
+            continue
+          }
+        }
 
         if (nearWall) {
           const wall = nearWall.wall
@@ -1191,7 +1799,9 @@ export function planPlumbingAutoPopulate(
 
   const [cornerWhX, cornerWhZ] = pickWallTuckedMechCorner(mechRoom)
   let whPos: Vec3 = [cornerWhX, 0, cornerWhZ]
-  if (bones?.waterHeaterAnchor) {
+  if (placedWaterHeaterSku) {
+    whPos = placedWaterHeaterSku.pos
+  } else if (bones?.waterHeaterAnchor) {
     const resolved = resolveBonesAnchorPosition(nodes, bones.waterHeaterAnchor, 0)
     if (resolved) {
       whPos = [round2(resolved[0]), 0, round2(resolved[2])]
@@ -1280,13 +1890,14 @@ export function planPlumbingAutoPopulate(
 
   const wcCount = fixtures.filter((f) => f.fixtureKind === 'water-closet').length
   const totalDfu = fixtures.reduce((s, f) => s + f.dfu, 0)
-  const totalWsfu = fixtures.reduce((s, f) => s + f.wsfuTotal, 0)
+  const iceMakerWsfu = discoveredIceMakers.reduce((s, im) => s + im.wsfuCold, 0)
+  const totalWsfu = round2(fixtures.reduce((s, f) => s + f.wsfuTotal, 0) + iceMakerWsfu)
   const whFuel =
-    waterHeaterKind === 'water-heater-tank-gas'
+    resolvedWaterHeaterKind === 'water-heater-tank-gas'
       ? 'gas'
-      : waterHeaterKind === 'water-heater-tankless-gas'
+      : resolvedWaterHeaterKind === 'water-heater-tankless-gas'
         ? 'tankless-gas'
-        : waterHeaterKind === 'water-heater-hpwh'
+        : resolvedWaterHeaterKind === 'water-heater-hpwh'
           ? 'hpwh'
           : 'electric'
   const whSizing = sizeWaterHeater({
@@ -1295,6 +1906,10 @@ export function planPlumbingAutoPopulate(
     occupancy,
     fuelType: whFuel,
   })
+  const resolvedWhCapGal =
+    resolvedWaterHeaterKind === 'water-heater-tankless-gas'
+      ? 0
+      : Math.max(whSizing.recommendedTankGal, placedWaterHeaterSku?.capacityGal ?? 0)
 
   let waterEntryId: string | undefined
   if (emitMainShutoff) {
@@ -1305,7 +1920,7 @@ export function planPlumbingAutoPopulate(
       equipmentKind: 'main-shutoff-prv',
       position: waterEntryPos,
       rotation: 0,
-      roomName: mechRoom?.name ?? 'Utility',
+      roomName: placedWaterHeaterSku?.roomName ?? mechRoom?.name ?? 'Utility',
       electricalDemand: null,
     })
   }
@@ -1313,25 +1928,33 @@ export function planPlumbingAutoPopulate(
   let whId: string | undefined
   if (emitWaterHeater) {
     whId = nextEqId()
+    const skuTag = placedWaterHeaterSku?.sku ? ` [${placedWaterHeaterSku.sku}]` : ''
     equipment.push({
       id: whId,
       name:
-        waterHeaterKind === 'water-heater-tankless-gas'
-          ? `Tankless Gas Water Heater (${whSizing.recommendedTanklessGpm} GPM)`
-          : waterHeaterKind === 'water-heater-hpwh'
-            ? `Hybrid Heat Pump Water Heater (${whSizing.recommendedTankGal} gal)`
-            : `${whFuel === 'gas' ? 'Gas' : 'Electric'} Water Heater (${whSizing.recommendedTankGal} gal)`,
-      equipmentKind: waterHeaterKind,
+        resolvedWaterHeaterKind === 'water-heater-tankless-gas'
+          ? `Tankless Gas Water Heater (${whSizing.recommendedTanklessGpm} GPM)${skuTag}`
+          : resolvedWaterHeaterKind === 'water-heater-hpwh'
+            ? `Hybrid Heat Pump Water Heater (${resolvedWhCapGal} gal)${skuTag}`
+            : `${whFuel === 'gas' ? 'Gas' : 'Electric'} Water Heater (${resolvedWhCapGal} gal)${skuTag}`,
+      equipmentKind: resolvedWaterHeaterKind,
       position: whPos,
-      rotation: 0,
-      roomName: mechRoom?.name ?? 'Utility',
-      capacityGal: waterHeaterKind === 'water-heater-tankless-gas' ? 0 : whSizing.recommendedTankGal,
+      rotation: placedWaterHeaterSku?.rot ?? 0,
+      roomName: placedWaterHeaterSku?.roomName ?? mechRoom?.name ?? 'Utility',
+      capacityGal: resolvedWhCapGal,
       gasBtuh: whSizing.gasBtuh,
       watts: whSizing.electricalLoadWatts,
       hasDrainPan: true,
       hasTpDischarge: true,
       hasExpansionTank: true,
-      electricalDemand: getEquipmentElectricalDemand(waterHeaterKind, whSizing.electricalLoadWatts),
+      electricalDemand: getEquipmentElectricalDemand(resolvedWaterHeaterKind, whSizing.electricalLoadWatts),
+      ...(placedWaterHeaterSku
+        ? {
+            furnishingSourceId: placedWaterHeaterSku.sourceId,
+            ...(placedWaterHeaterSku.sku ? { catalogSku: placedWaterHeaterSku.sku } : {}),
+            roughInOnly: true,
+          }
+        : {}),
     })
   }
 
@@ -1388,9 +2011,11 @@ export function planPlumbingAutoPopulate(
   }
 
   let manifoldId: string | undefined
-  const [rawManifoldX, rawManifoldZ] = emitWaterHeater
-    ? clampToBoundsXZ(whPos[0] + mechDirX * 0.65, whPos[2] + mechDirZ * 0.65, 0.15)
-    : [whPos[0], whPos[2]]
+  const [rawManifoldX, rawManifoldZ] = placedManifoldSku
+    ? [placedManifoldSku.pos[0], placedManifoldSku.pos[2]]
+    : emitWaterHeater
+      ? clampToBoundsXZ(whPos[0] + mechDirX * 0.65, whPos[2] + mechDirZ * 0.65, 0.15)
+      : [whPos[0], whPos[2]]
   const [nudgedManX, nudgedManZ] = nudgeOffFloorGirder(
     rawManifoldX,
     rawManifoldZ,
@@ -1402,13 +2027,14 @@ export function planPlumbingAutoPopulate(
   const manifoldPos: Vec3 = [manX, 1.35, manZ]
   if (supplyTopology === 'manifold') {
     manifoldId = nextManId()
-    const portCount = Math.min(36, Math.max(12, Math.ceil((fixtures.length * 1.6) / 6) * 6))
+    const minPorts = Math.max(12, placedManifoldSku?.portCount ?? 12)
+    const portCount = Math.min(36, Math.max(minPorts, Math.ceil(((fixtures.length + discoveredIceMakers.length) * 1.6) / 6) * 6))
     manifolds.push({
       id: manifoldId,
       name: `PEX Home-Run Manifold (${portCount}-Port)`,
       manifoldKind: 'pex-homerun',
       position: manifoldPos,
-      rotation: 0,
+      rotation: placedManifoldSku?.rot ?? 0,
       portCount,
       supplyMaterial,
       coverRemoved: false,
@@ -2057,7 +2683,7 @@ export function planPlumbingAutoPopulate(
       }
     }
 
-    // Cold Water Supply (velocity-checked; taps nearest trunk spine point in trunk-and-branch mode)
+    // Cold Water Supply (velocity-checked, rotation-aware stub-out; taps nearest trunk spine point in trunk-and-branch mode)
     if (fix.supplySize && fix.wsfuCold > 0) {
       const coldSized = sizeSupplyPipe({
         wsfu: fix.wsfuCold,
@@ -2066,13 +2692,19 @@ export function planPlumbingAutoPopulate(
         minSize: fix.supplySize,
         flushType,
       })
+      const rawColdTarget = getFixtureSupplyPoint(fix, 'cold')
+      const [coldTx, coldTz] =
+        fix.fixtureKind === 'hose-bibb' || walls.length === 0
+          ? [rawColdTarget[0], rawColdTarget[2]]
+          : clampToBoundsXZ(rawColdTarget[0], rawColdTarget[2], 0.08)
+      const coldTarget: Vec3 = [coldTx, rawColdTarget[1], coldTz]
       const coldOrigin: Vec3 =
         supplyTopology === 'trunk-and-branch' && coldTrunkSpine.length >= 2
-          ? nearestPointOnSpine(coldTrunkSpine, fix.position[0] + 0.06, fix.position[2], supplyPlaneY)
+          ? nearestPointOnSpine(coldTrunkSpine, coldTarget[0], coldTarget[2], supplyPlaneY)
           : [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]]
       const coldRoute = routePressurizedPipeRun({
         from: coldOrigin,
-        to: [fix.position[0] + 0.06, fix.position[1], fix.position[2]],
+        to: coldTarget,
         routingPlaneY: supplyPlaneY,
         nominalSize: coldSized.size,
         material: supplyMaterial,
@@ -2103,7 +2735,7 @@ export function planPlumbingAutoPopulate(
       })
     }
 
-    // Hot Water Supply (velocity-checked; taps nearest trunk spine point in trunk-and-branch mode)
+    // Hot Water Supply (velocity-checked, rotation-aware stub-out; taps nearest trunk spine point in trunk-and-branch mode)
     if (fix.supplySize && fix.wsfuHot > 0) {
       const hotSized = sizeSupplyPipe({
         wsfu: fix.wsfuHot,
@@ -2112,13 +2744,19 @@ export function planPlumbingAutoPopulate(
         minSize: fix.supplySize,
         flushType,
       })
+      const rawHotTarget = getFixtureSupplyPoint(fix, 'hot')
+      const [hotTx, hotTz] =
+        walls.length === 0
+          ? [rawHotTarget[0], rawHotTarget[2]]
+          : clampToBoundsXZ(rawHotTarget[0], rawHotTarget[2], 0.08)
+      const hotTarget: Vec3 = [hotTx, rawHotTarget[1], hotTz]
       const hotOrigin: Vec3 =
         supplyTopology === 'trunk-and-branch' && hotTrunkSpine.length >= 2
-          ? nearestPointOnSpine(hotTrunkSpine, fix.position[0] - 0.06, fix.position[2], supplyPlaneY + 0.04)
+          ? nearestPointOnSpine(hotTrunkSpine, hotTarget[0], hotTarget[2], supplyPlaneY + 0.04)
           : [supplySourcePos[0] - 0.08, supplySourcePos[1], supplySourcePos[2]]
       const hotRoute = routePressurizedPipeRun({
         from: hotOrigin,
-        to: [fix.position[0] - 0.06, fix.position[1], fix.position[2]],
+        to: hotTarget,
         routingPlaneY: supplyPlaneY + 0.04,
         nominalSize: hotSized.size,
         material: supplyMaterial,
@@ -2153,6 +2791,45 @@ export function planPlumbingAutoPopulate(
         isMainVentStack: false,
       })
     }
+  }
+
+  // Dedicated 1/2" Cold-Water Ice-Maker Supply Lines for placed French-Door Refrigerators (cold only, no drain)
+  for (const fridge of discoveredIceMakers) {
+    const coldOrigin: Vec3 =
+      supplyTopology === 'trunk-and-branch' && coldTrunkSpine.length >= 2
+        ? nearestPointOnSpine(coldTrunkSpine, fridge.pos[0], fridge.pos[2], supplyPlaneY)
+        : [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]]
+    const iceRoute = routePressurizedPipeRun({
+      from: coldOrigin,
+      to: fridge.pos,
+      routingPlaneY: supplyPlaneY,
+      nominalSize: '1/2"',
+      material: supplyMaterial,
+      euclideanInCavity: false,
+      obstacles,
+      buildingBounds: bounds,
+      maxRoofYAt,
+      cavityContext,
+    })
+    branchPipeRuns.push({
+      id: nextPipeId(),
+      name: `1/2" Cold Ice-Maker Line (${fridge.name})`,
+      system: 'cold-water',
+      material: supplyMaterial,
+      nominalSize: '1/2"',
+      path: iceRoute.path,
+      slopeInPerFt: 0,
+      dfuLoad: 0,
+      wsfuLoad: fridge.wsfuCold,
+      gasBtuh: 0,
+      sourceNodeId: coldTrunkId ?? coldSupplySourceId,
+      targetNodeId: fridge.sourceId,
+      hasCleanout: false,
+      hasSedimentTrap: false,
+      hasShutoffWithin6Ft: true,
+      isHorizontalSanTee: false,
+      isMainVentStack: false,
+    })
   }
 
   // Main 3"/4" Soil/Vent Stack (anchored at or below the lowest branch arrival invert -> through roof)
@@ -2340,21 +3017,24 @@ export function planPlumbingAutoPopulate(
     }
   }
 
-  // 9. Optional IRC M1502.4 Rigid 4" Dryer Vent for Clothes Washer / Laundry
+  // 9. Optional IRC M1502.4 Rigid 4" Dryer Vent for placed Clothes Dryer (preferred) or Clothes Washer / Laundry
   // Evaluates candidate exterior wall exits against `irc-m1502-4-dryer-vent` (<= 35 ft effective length,
   // smooth rigid-aluminum), preferring a clash-free exterior wall exit that satisfies the declarative rule.
   if (includeDryerVent) {
+    const dryerAnchor = discoveredDryers[0]
     const washer = fixtures.find((f) => f.fixtureKind === 'clothes-washer')
-    if (washer) {
-      const dryerOrigin: Vec3 = [washer.position[0], 0.35, washer.position[2]]
+    const dryerSourceId = dryerAnchor?.sourceId ?? washer?.id
+    const dryerPos = dryerAnchor?.pos ?? (washer ? ([washer.position[0], 0.35, washer.position[2]] as Vec3) : null)
+    if (dryerSourceId && dryerPos) {
+      const dryerOrigin: Vec3 = [dryerPos[0], 0.35, dryerPos[2]]
       const dryerMaterial: PipeMaterial =
         (IPC_RULE_THRESHOLDS.dryerVentRequiredMaterials[0] as PipeMaterial | undefined) ?? 'rigid-aluminum'
       const exitCandidates: Array<{ distM: number; exitPt: Vec3 }> = (
         [
-          { distM: Math.abs(washer.position[0] - bounds.minX), exitPt: [round2(bounds.minX - 0.08), 0.35, washer.position[2]] as Vec3 },
-          { distM: Math.abs(bounds.maxX - washer.position[0]), exitPt: [round2(bounds.maxX + 0.08), 0.35, washer.position[2]] as Vec3 },
-          { distM: Math.abs(bounds.maxZ - washer.position[2]), exitPt: [washer.position[0], 0.35, round2(bounds.maxZ + 0.08)] as Vec3 },
-          { distM: Math.abs(washer.position[2] - bounds.minZ), exitPt: [washer.position[0], 0.35, round2(bounds.minZ - 0.08)] as Vec3 },
+          { distM: Math.abs(dryerOrigin[0] - bounds.minX), exitPt: [round2(bounds.minX - 0.08), 0.35, dryerOrigin[2]] as Vec3 },
+          { distM: Math.abs(bounds.maxX - dryerOrigin[0]), exitPt: [round2(bounds.maxX + 0.08), 0.35, dryerOrigin[2]] as Vec3 },
+          { distM: Math.abs(bounds.maxZ - dryerOrigin[2]), exitPt: [dryerOrigin[0], 0.35, round2(bounds.maxZ + 0.08)] as Vec3 },
+          { distM: Math.abs(dryerOrigin[2] - bounds.minZ), exitPt: [dryerOrigin[0], 0.35, round2(bounds.minZ - 0.08)] as Vec3 },
         ] satisfies Array<{ distM: number; exitPt: Vec3 }>
       ).sort((a, b) => a.distM - b.distM)
 
@@ -2384,7 +3064,7 @@ export function planPlumbingAutoPopulate(
         const declEval = evaluatePlacementCandidate(
           [dryerVentRule, dryerVentMaterialRule],
           {
-            id: washer.id,
+            id: dryerSourceId,
             kind: 'plumbing:pipe-run',
             system: 'dryer-vent',
             material: dryerMaterial,
@@ -2426,7 +3106,7 @@ export function planPlumbingAutoPopulate(
           dfuLoad: 0,
           wsfuLoad: 0,
           gasBtuh: 0,
-          sourceNodeId: washer.id,
+          sourceNodeId: dryerSourceId,
           hasCleanout: false,
           hasSedimentTrap: false,
           hasShutoffWithin6Ft: false,
@@ -2452,5 +3132,790 @@ export function planPlumbingAutoPopulate(
     pipeRuns,
     bonesAnchorsUsed,
     summary: `Auto-populated ${fixtures.length} plumbing fixtures (${round2(totalDfu)} DFU / ${round2(totalWsfu)} WSFU), ${equipment.length} equipment unit(s), ${manifolds.length} manifold(s), and ${pipeRuns.length} 3D pipe runs (${poweredCount} powered load(s) tagged for Electrical coordination).`,
+  }
+}
+
+export type SingleFixtureConnectResult = {
+  pipeRuns: PlannedPipeRunSpec[]
+  connectedSystems: PlumbingSystem[]
+  hasSupplySource: boolean
+  hasDwvStack: boolean
+}
+
+/**
+ * Deterministically connect a single newly placed or unconnected `plumbing:fixture` into the
+ * active level's existing mechanical core (manifold / water heater) and main DWV stack:
+ * - Water Closet -> 1/2" Cold Supply + 3" sloped DWV drain + 2" re-vent (never hot water)
+ * - Lavatory / Kitchen Sink / Tub / Shower / Washer / Bidet -> Cold + Hot + DWV drain + re-vent
+ * - Dishwasher -> Hot-only supply + indirect DWV drain + re-vent
+ * - Hose Bibb -> Cold-only supply (no drain)
+ * - Floor Drain / Garbage Disposal -> DWV drain + re-vent (no water supply)
+ */
+export function planConnectSingleFixture(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  fixture: Pick<
+    PlannedFixtureSpec,
+    | 'id'
+    | 'name'
+    | 'fixtureKind'
+    | 'position'
+    | 'rotation'
+    | 'wallId'
+    | 'dfu'
+    | 'wsfuCold'
+    | 'wsfuHot'
+    | 'drainSize'
+    | 'ventSize'
+    | 'supplySize'
+  >,
+  options: {
+    levelId?: string | null
+    codeEdition?: CodeEdition
+    occupancy?: OccupancyType
+    supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc'
+    dwvMaterial?: 'pvc-dwv' | 'abs-dwv' | 'cast-iron'
+    foundationType?: FoundationType
+    existingPipeIds?: ReadonlySet<string>
+  } = {},
+): SingleFixtureConnectResult {
+  const levelId = options.levelId ?? null
+  const codeEdition = options.codeEdition ?? 'IPC-2021'
+  const occupancy = options.occupancy ?? 'residential'
+  const flushType: 'flush-tank' | 'flushometer' = occupancy === 'commercial' ? 'flushometer' : 'flush-tank'
+
+  // Infer existing level supply/DWV materials and foundation plane when omitted
+  const levelPipes = Object.values(nodes).filter(
+    (n) => n.type === 'plumbing:pipe-run' && belongsToLevel(nodes, n, levelId),
+  )
+  const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
+  const sampleDwv = levelPipes.find((p) => p.system === 'dwv-drain' || p.system === 'dwv-vent')
+  const supplyMaterial: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc' =
+    options.supplyMaterial ??
+    (sampleSupply &&
+    (sampleSupply.material === 'pex-a' ||
+      sampleSupply.material === 'pex-b' ||
+      sampleSupply.material === 'copper-l' ||
+      sampleSupply.material === 'cpvc')
+      ? sampleSupply.material
+      : 'pex-a')
+  const dwvMaterial: 'pvc-dwv' | 'abs-dwv' | 'cast-iron' =
+    options.dwvMaterial ??
+    (sampleDwv &&
+    (sampleDwv.material === 'pvc-dwv' || sampleDwv.material === 'abs-dwv' || sampleDwv.material === 'cast-iron')
+      ? sampleDwv.material
+      : 'pvc-dwv')
+
+  const walls = extractWallSegments(nodes, levelId)
+  const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
+  const rooms = extractRoomPolygons(nodes, levelId, occupancy)
+  const bounds = sceneBounds(walls, rooms)
+  const levelH = resolveLevelHeightM(nodes, levelId)
+  const anatomy = compileBuildingAnatomy(nodes)
+
+  // Detect foundation style from existing supply elevation if not explicitly passed
+  const sampleSupplyY =
+    Array.isArray(sampleSupply?.path) && sampleSupply.path.length >= 2
+      ? Number((sampleSupply.path[Math.floor(sampleSupply.path.length / 2)] as Vec3 | undefined)?.[1] ?? -0.16)
+      : null
+  const foundationType: FoundationType =
+    options.foundationType ?? (sampleSupplyY !== null && sampleSupplyY > 1.2 ? 'slab' : 'crawlspace')
+  const supplyPlaneY = foundationType === 'slab' ? levelH - 0.25 : -0.16
+  const subFloorElevationM = foundationType === 'slab' ? -0.35 : -0.24
+
+  const legalCavityGraph =
+    walls.length > 0
+      ? compileLegalCavityGraph(anatomy, levelId, { roofClearanceM: 0.1, subFloorElevationM })
+      : undefined
+  const occupancyGrid = anatomy.createOccupancyGrid(levelId, { forTrade: 'plumbing' })
+  const obstacles = mapOccupancyObstaclesToPlumbing(occupancyGrid.obstacles)
+  const cavityContext: PlumbingCavityContext = {
+    nodes,
+    levelId,
+    anatomy,
+    ...(legalCavityGraph ? { graph: legalCavityGraph } : {}),
+    occupancy: occupancyGrid,
+  }
+  const maxRoofYAt = anatomy.getRoofShell(levelId, {
+    wallBounds: bounds,
+    fallbackPitchRiseOver12: 6,
+    clampOverhangToEave: true,
+  }).roofEnvelopeY
+
+  // Find active water supply source (PEX/Copper manifold -> Water Heater -> Cold/Hot Riser)
+  const manifold = Object.values(nodes).find(
+    (n) =>
+      n.type === 'plumbing:manifold' &&
+      n.manifoldKind !== 'gas-csst' &&
+      belongsToLevel(nodes, n, levelId) &&
+      Array.isArray(n.position) &&
+      n.position.length >= 3,
+  )
+  const waterHeater = Object.values(nodes).find(
+    (n) =>
+      n.type === 'plumbing:equipment' &&
+      typeof n.equipmentKind === 'string' &&
+      n.equipmentKind.startsWith('water-heater-') &&
+      belongsToLevel(nodes, n, levelId) &&
+      Array.isArray(n.position) &&
+      n.position.length >= 3,
+  )
+  const supplySourceNode = manifold ?? waterHeater ?? null
+  const supplySourcePos: Vec3 | null = supplySourceNode
+    ? [
+        Number((supplySourceNode.position as Vec3)[0]),
+        manifold ? Number((supplySourceNode.position as Vec3)[1]) : 1.45,
+        Number((supplySourceNode.position as Vec3)[2]),
+      ]
+    : null
+
+  // Find active Main DWV Soil/Vent Stack on level
+  const mainStack =
+    levelPipes.find((p) => p.isMainVentStack === true && Array.isArray(p.path) && p.path.length >= 2) ??
+    levelPipes.find((p) => p.system === 'dwv-vent' && Array.isArray(p.path) && p.path.length >= 2) ??
+    null
+  const stackPt: readonly [number, number] | null = mainStack
+    ? [Number((mainStack.path as Vec3[])[0]![0]), Number((mainStack.path as Vec3[])[0]![2])]
+    : null
+
+  const alreadyHasSystem = (sys: PlumbingSystem): boolean =>
+    levelPipes.some(
+      (p) => p.system === sys && (p.targetNodeId === fixture.id || p.sourceNodeId === fixture.id),
+    )
+
+  const usedIds = new Set<string>([...Object.keys(nodes), ...(options.existingPipeIds ?? [])])
+  let pipeSeq = 1
+  const nextPipeId = () => {
+    while (usedIds.has(`plumbpipe_conn_${pipeSeq}`)) pipeSeq += 1
+    const id = `plumbpipe_conn_${pipeSeq++}`
+    usedIds.add(id)
+    return id
+  }
+
+  const clampXZ = (x: number, z: number): [number, number] => {
+    if (walls.length === 0) return [round2(x), round2(z)]
+    const minX = bounds.minX + 0.08
+    const maxX = bounds.maxX - 0.08
+    const minZ = bounds.minZ + 0.08
+    const maxZ = bounds.maxZ - 0.08
+    return [
+      round2(minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : bounds.cx),
+      round2(minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, z)) : bounds.cz),
+    ]
+  }
+
+  const pipeRuns: PlannedPipeRunSpec[] = []
+  const connectedSystems: PlumbingSystem[] = []
+  const spec = FIXTURE_SPECS[fixture.fixtureKind]
+  const bones = extractBonesPlumbingContext(nodes, levelId)
+  const wetWallFitRule = getIpcRuleById('irc-r602-6-wet-wall-fit')
+  const hostWall = fixture.wallId ? wallById.get(fixture.wallId) : nearestWallToPoint(fixture.position[0], fixture.position[2], walls)?.wall
+  const canFitWall = (pipeSize: PipeNominalSize): boolean => {
+    if (!hostWall) return false
+    const nominalIn = PIPE_NOMINAL_INCHES[pipeSize] ?? 2
+    const wallRule = bones.wallRules.get(hostWall.id)
+    const effThick = resolveEffectiveWallThicknessM(hostWall.thicknessM, bones, wallRule)
+    const decl = evaluatePlacementCandidate(
+      [wetWallFitRule],
+      { kind: 'plumbing:pipe-run', system: 'dwv-drain', pos: fixture.position, nominalSizeIn: nominalIn, wallThicknessM: effThick },
+      'placement',
+    )
+    return decl.legal && checkWetWallPipeFit({ wallThicknessM: effThick, pipeSize, material: dwvMaterial, isLoadBearing: wallRule?.isLoadBearing ?? false }).fits
+  }
+
+  // 1. Cold Water Supply
+  if (supplySourcePos && supplySourceNode && fixture.supplySize && fixture.wsfuCold > 0 && !alreadyHasSystem('cold-water')) {
+    const coldSized = sizeSupplyPipe({
+      wsfu: fixture.wsfuCold,
+      material: supplyMaterial,
+      isHot: false,
+      minSize: fixture.supplySize,
+      flushType,
+    })
+    const rawTarget = getFixtureSupplyPoint(fixture, 'cold')
+    const [tx, tz] = fixture.fixtureKind === 'hose-bibb' ? [rawTarget[0], rawTarget[2]] : clampXZ(rawTarget[0], rawTarget[2])
+    const route = routePressurizedPipeRun({
+      from: [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]],
+      to: [tx, rawTarget[1], tz],
+      routingPlaneY: supplyPlaneY,
+      nominalSize: coldSized.size,
+      material: supplyMaterial,
+      euclideanInCavity: false,
+      obstacles,
+      buildingBounds: bounds,
+      maxRoofYAt,
+      cavityContext,
+    })
+    pipeRuns.push({
+      id: nextPipeId(),
+      name: `${coldSized.size} Cold Supply (${fixture.name})`,
+      system: 'cold-water',
+      material: supplyMaterial,
+      nominalSize: coldSized.size,
+      path: route.path,
+      slopeInPerFt: 0,
+      dfuLoad: 0,
+      wsfuLoad: fixture.wsfuCold,
+      gasBtuh: 0,
+      sourceNodeId: supplySourceNode.id,
+      targetNodeId: fixture.id,
+      hasCleanout: false,
+      hasSedimentTrap: false,
+      hasShutoffWithin6Ft: true,
+      isHorizontalSanTee: false,
+      isMainVentStack: false,
+    })
+    connectedSystems.push('cold-water')
+  }
+
+  // 2. Hot Water Supply
+  if (supplySourcePos && supplySourceNode && fixture.supplySize && fixture.wsfuHot > 0 && !alreadyHasSystem('hot-water')) {
+    const hotSized = sizeSupplyPipe({
+      wsfu: fixture.wsfuHot,
+      material: supplyMaterial,
+      isHot: true,
+      minSize: fixture.supplySize,
+      flushType,
+    })
+    const rawTarget = getFixtureSupplyPoint(fixture, 'hot')
+    const [tx, tz] = clampXZ(rawTarget[0], rawTarget[2])
+    const route = routePressurizedPipeRun({
+      from: [supplySourcePos[0] - 0.08, supplySourcePos[1], supplySourcePos[2]],
+      to: [tx, rawTarget[1], tz],
+      routingPlaneY: supplyPlaneY + 0.04,
+      nominalSize: hotSized.size,
+      material: supplyMaterial,
+      euclideanInCavity: false,
+      obstacles,
+      buildingBounds: bounds,
+      maxRoofYAt,
+      cavityContext,
+    })
+    pipeRuns.push({
+      id: nextPipeId(),
+      name: `${hotSized.size} Hot Supply (${fixture.name})`,
+      system: 'hot-water',
+      material: supplyMaterial,
+      nominalSize: hotSized.size,
+      path: route.path,
+      slopeInPerFt: 0,
+      dfuLoad: 0,
+      wsfuLoad: fixture.wsfuHot,
+      gasBtuh: 0,
+      sourceNodeId: supplySourceNode.id,
+      targetNodeId: fixture.id,
+      hasCleanout: false,
+      hasSedimentTrap: false,
+      hasShutoffWithin6Ft: true,
+      isHorizontalSanTee: false,
+      isMainVentStack: false,
+    })
+    connectedSystems.push('hot-water')
+  }
+
+  // 3. Gravity DWV Drain & Re-Vent
+  if (stackPt && mainStack && fixture.drainSize && !alreadyHasSystem('dwv-drain')) {
+    const branchSizing = sizeDrainBranch({
+      dfu: fixture.dfu,
+      hasWaterCloset: fixture.fixtureKind === 'water-closet',
+      minUpstreamSize: fixture.drainSize,
+      codeEdition,
+    })
+    const dwvRoute = routeDwvDrainRun({
+      from: fixture.position,
+      to: [stackPt[0], subFloorElevationM, stackPt[1]],
+      nominalSize: branchSizing.recommendedSize,
+      material: dwvMaterial,
+      foundationType,
+      slopeInPerFt: 0.25,
+      obstacles,
+      buildingBounds: bounds,
+      cavityContext,
+    })
+    const safeDrainWallId = hostWall && canFitWall(branchSizing.recommendedSize) ? hostWall.id : undefined
+    pipeRuns.push({
+      id: nextPipeId(),
+      name: `${branchSizing.recommendedSize} DWV Drain (${fixture.name})`,
+      system: 'dwv-drain',
+      material: dwvMaterial,
+      nominalSize: branchSizing.recommendedSize,
+      path: dwvRoute.path,
+      slopeInPerFt: dwvRoute.slopeInPerFt,
+      dfuLoad: fixture.dfu,
+      wsfuLoad: 0,
+      gasBtuh: 0,
+      sourceNodeId: fixture.id,
+      targetNodeId: mainStack.id,
+      hasCleanout: false,
+      hasSedimentTrap: false,
+      hasShutoffWithin6Ft: false,
+      isHorizontalSanTee: false,
+      isMainVentStack: false,
+      trapArmLengthFt: fixture.ventSize ? 1.5 : dwvRoute.lengthFt,
+      ...(safeDrainWallId !== undefined ? { wallId: safeDrainWallId } : {}),
+    })
+    connectedSystems.push('dwv-drain')
+  }
+
+  if (stackPt && mainStack && fixture.ventSize && !alreadyHasSystem('dwv-vent')) {
+    const ventRoute = routeVentRun({
+      from: fixture.position,
+      stackPoint: stackPt,
+      floodRimHeightM: spec.floodRimHeightM,
+      ceilingHeightM: levelH,
+      nominalSize: fixture.ventSize,
+      material: dwvMaterial,
+      obstacles,
+      buildingBounds: bounds,
+      maxRoofYAt,
+      cavityContext,
+    })
+    const safeVentWallId = hostWall && canFitWall(fixture.ventSize) ? hostWall.id : undefined
+    pipeRuns.push({
+      id: nextPipeId(),
+      name: `${fixture.ventSize} Re-Vent (${fixture.name})`,
+      system: 'dwv-vent',
+      material: dwvMaterial,
+      nominalSize: fixture.ventSize,
+      path: ventRoute.path,
+      slopeInPerFt: 0,
+      dfuLoad: fixture.dfu,
+      wsfuLoad: 0,
+      gasBtuh: 0,
+      sourceNodeId: fixture.id,
+      targetNodeId: mainStack.id,
+      hasCleanout: false,
+      hasSedimentTrap: false,
+      hasShutoffWithin6Ft: false,
+      isHorizontalSanTee: false,
+      isMainVentStack: false,
+      ...(safeVentWallId !== undefined ? { wallId: safeVentWallId } : {}),
+    })
+    connectedSystems.push('dwv-vent')
+  }
+
+  return {
+    pipeRuns,
+    connectedSystems,
+    hasSupplySource: Boolean(supplySourceNode),
+    hasDwvStack: Boolean(mainStack),
+  }
+}
+
+export type PlumbingSyncResult = {
+  fellBackToFullAutoPopulate: boolean
+  fullPlan?: PlumbingAutoPopulatePlan
+  fixtures: PlannedFixtureSpec[]
+  pipeRuns: PlannedPipeRunSpec[]
+  newlyLinkedFurnishings: number
+  connectedFixtures: number
+  summary: string
+}
+
+/**
+ * Incrementally sync newly placed real-world catalog/furnishing fixtures (toilets, vanities,
+ * kitchen sinks, tubs, showers, washers, refrigerators) and unconnected `plumbing:fixture` nodes
+ * into the level's existing plumbing core without disturbing existing equipment or pipe runs.
+ * Falls back to full `planPlumbingAutoPopulate` if no plumbing core exists on the level yet.
+ */
+export function planSyncPlumbingFixtures(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  options: PlumbingAutoPopulateOptions = {},
+): PlumbingSyncResult {
+  const levelId = options.levelId ?? null
+  const codeEdition = options.codeEdition ?? 'IPC-2021'
+  const occupancy = options.occupancy ?? 'residential'
+  const supplyMaterial = options.supplyMaterial ?? 'pex-a'
+  const dwvMaterial = options.dwvMaterial ?? 'pvc-dwv'
+  const foundationType = options.foundationType
+
+  const hasSupplyCore = Object.values(nodes).some(
+    (n) =>
+      belongsToLevel(nodes, n, levelId) &&
+      ((n.type === 'plumbing:manifold' && n.manifoldKind !== 'gas-csst') ||
+        (n.type === 'plumbing:equipment' &&
+          typeof n.equipmentKind === 'string' &&
+          n.equipmentKind.startsWith('water-heater-'))),
+  )
+  const hasStack = Object.values(nodes).some(
+    (n) =>
+      belongsToLevel(nodes, n, levelId) &&
+      n.type === 'plumbing:pipe-run' &&
+      (n.isMainVentStack === true || n.system === 'dwv-vent'),
+  )
+  if (!hasSupplyCore && !hasStack) {
+    const fullPlan = planPlumbingAutoPopulate(nodes, options)
+    return {
+      fellBackToFullAutoPopulate: true,
+      fullPlan,
+      fixtures: fullPlan.fixtures,
+      pipeRuns: fullPlan.pipeRuns,
+      newlyLinkedFurnishings: fullPlan.fixtures.filter((f) => Boolean(f.furnishingSourceId)).length,
+      connectedFixtures: fullPlan.fixtures.length,
+      summary: fullPlan.summary,
+    }
+  }
+
+  const walls = extractWallSegments(nodes, levelId)
+  const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
+  const rooms = extractRoomPolygons(nodes, levelId, occupancy)
+  const bounds = sceneBounds(walls, rooms)
+  const indoorRooms = rooms.filter((r) => r.category !== 'exterior')
+
+  const existingPlumbingFixtures = Object.values(nodes).filter(
+    (n) => n.type === 'plumbing:fixture' && belongsToLevel(nodes, n, levelId),
+  )
+  const linkedSourceIds = new Set<string>()
+  for (const n of Object.values(nodes)) {
+    if (!belongsToLevel(nodes, n, levelId)) continue
+    if (typeof n.furnishingSourceId === 'string' && n.furnishingSourceId) {
+      linkedSourceIds.add(n.furnishingSourceId)
+    }
+    if (n.type === 'plumbing:pipe-run' && typeof n.targetNodeId === 'string') {
+      linkedSourceIds.add(n.targetNodeId)
+    }
+  }
+
+  const usedIds = new Set<string>(Object.keys(nodes))
+  let fixSeq = 1
+  const nextFixId = () => {
+    while (usedIds.has(`plumbfix_sync_${fixSeq}`)) fixSeq += 1
+    const id = `plumbfix_sync_${fixSeq++}`
+    usedIds.add(id)
+    return id
+  }
+
+  const newFixtures: PlannedFixtureSpec[] = []
+  const newIceMakers: Array<{ sourceId: string; name: string; pos: Vec3; wsfuCold: number }> = []
+  const newGasTargets: Array<{ sourceId: string; name: string; pos: Vec3; btuh: number }> = []
+  let newlyLinkedFurnishings = 0
+
+  for (const n of Object.values(nodes)) {
+    if (!belongsToLevel(nodes, n, levelId) || linkedSourceIds.has(n.id)) continue
+    const role = inferCatalogOrFurnishingPlumbingRole(n)
+    if (!role) continue
+    if (!Array.isArray(n.position) || n.position.length < 3) continue
+    const rawPx = Number(n.position[0])
+    const rawPz = Number(n.position[2])
+    if (!Number.isFinite(rawPx) || !Number.isFinite(rawPz)) continue
+
+    const room = indoorRooms.find((r) => pointInPolygon2D(rawPx, rawPz, r.polygon))
+    const hostWall = typeof n.parentId === 'string' ? wallById.get(n.parentId) : undefined
+    const nearWall = hostWall
+      ? { wall: hostWall, t: 0.5, point: [rawPx, rawPz] as const, distanceM: 0 }
+      : nearestWallToPoint(rawPx, rawPz, walls)
+    const rot =
+      typeof n.rotation === 'number' && Number.isFinite(n.rotation)
+        ? n.rotation
+        : nearWall && room
+          ? yawFacingRoom(nearWall.wall, room.centroid)
+          : 0
+    const roomName = room?.name ?? 'Main'
+
+    if (role.role === 'ice-maker') {
+      const [ix, iz] = rotateLocal2D(rawPx, rawPz, 0, -0.24, rot)
+      newIceMakers.push({
+        sourceId: n.id,
+        name: role.sku ? `${roomName} Refrigerator Ice Maker [${role.sku}]` : `${roomName} Refrigerator Ice Maker`,
+        pos: [ix, 0.45, iz],
+        wsfuCold: role.wsfuCold,
+      })
+      newlyLinkedFurnishings += 1
+      continue
+    }
+
+    if (role.role === 'gas-appliance' || (role.role === 'dryer' && role.isGas)) {
+      const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
+      newGasTargets.push({
+        sourceId: n.id,
+        name: role.role === 'gas-appliance' ? `${roomName} ${role.label}` : `${roomName} Gas Dryer`,
+        pos: [gx, 0.45, gz],
+        btuh: role.role === 'gas-appliance' ? role.btuh : 22000,
+      })
+      newlyLinkedFurnishings += 1
+      continue
+    }
+
+    if (role.role !== 'fixture') continue
+
+    // Skip if an existing same-kind plumbing:fixture already sits at this exact spot
+    const alreadyCovered = [...existingPlumbingFixtures, ...newFixtures].some((ef) => {
+      const ePos = ef.position as Vec3 | undefined
+      return (
+        ef.fixtureKind === role.fixtureKind &&
+        Array.isArray(ePos) &&
+        Math.hypot(Number(ePos[0]) - rawPx, Number(ePos[2]) - rawPz) < 0.6
+      )
+    })
+    if (alreadyCovered) continue
+
+    const spec = FIXTURE_SPECS[role.fixtureKind]
+    const wsfu = getFixtureWsfu(role.fixtureKind, occupancy)
+    const skuTag = role.sku ? ` [${role.sku}]` : ''
+    const offsets: ReadonlyArray<{ lx: number; suffix: string }> =
+      role.basins === 2
+        ? [
+            { lx: -Math.min(0.42, Math.max(0.24, role.widthM * 0.25)), suffix: ' (Left Basin)' },
+            { lx: Math.min(0.42, Math.max(0.24, role.widthM * 0.25)), suffix: ' (Right Basin)' },
+          ]
+        : [{ lx: 0, suffix: '' }]
+
+    newlyLinkedFurnishings += 1
+    for (const off of offsets) {
+      const [fx, fz] = off.lx === 0 ? [round2(rawPx), round2(rawPz)] : rotateLocal2D(rawPx, rawPz, off.lx, 0, rot)
+      newFixtures.push({
+        id: nextFixId(),
+        name: `${roomName} ${spec.label}${off.suffix}${skuTag}`,
+        fixtureKind: role.fixtureKind,
+        position: [fx, spec.roughInHeightM, fz],
+        rotation: rot,
+        roomName,
+        wallId: nearWall?.wall.id,
+        dfu: getFixtureDfu(role.fixtureKind, codeEdition),
+        wsfuCold: wsfu.cold,
+        wsfuHot: wsfu.hot,
+        wsfuTotal: wsfu.total,
+        trapSize: spec.minTrapIn,
+        drainSize: spec.minDrainIn,
+        ventSize: spec.minVentIn,
+        supplySize: spec.supplySizeIn,
+        hasVacuumBreaker: role.fixtureKind === 'hose-bibb',
+        hasPTrap: spec.needsPTrap,
+        electricalDemand: getFixtureElectricalDemand(role.fixtureKind),
+        furnishingSourceId: n.id,
+        ...(role.sku ? { catalogSku: role.sku } : {}),
+        roughInOnly: true,
+      })
+    }
+  }
+
+  // Connect all newly linked fixtures AND any existing unconnected manual plumbing:fixture nodes
+  const allPipeRuns: PlannedPipeRunSpec[] = []
+  let connectedFixtures = 0
+  const targetsToConnect: Array<
+    Pick<
+      PlannedFixtureSpec,
+      | 'id'
+      | 'name'
+      | 'fixtureKind'
+      | 'position'
+      | 'rotation'
+      | 'wallId'
+      | 'dfu'
+      | 'wsfuCold'
+      | 'wsfuHot'
+      | 'drainSize'
+      | 'ventSize'
+      | 'supplySize'
+    >
+  > = [
+    ...newFixtures,
+    ...existingPlumbingFixtures.map((ef) => {
+      const kind = (ef.fixtureKind as FixtureKind) || 'lavatory'
+      const spec = FIXTURE_SPECS[kind]
+      const wsfu = getFixtureWsfu(kind, occupancy)
+      const pos = Array.isArray(ef.position) && ef.position.length >= 3
+        ? ([Number(ef.position[0]), Number(ef.position[1]), Number(ef.position[2])] as Vec3)
+        : ([bounds.cx, spec.roughInHeightM, bounds.cz] as Vec3)
+      return {
+        id: ef.id,
+        name: typeof ef.name === 'string' && ef.name ? ef.name : spec.label,
+        fixtureKind: kind,
+        position: pos,
+        rotation: typeof ef.rotation === 'number' && Number.isFinite(ef.rotation) ? ef.rotation : 0,
+        wallId: typeof ef.wallId === 'string' ? ef.wallId : undefined,
+        dfu: typeof ef.dfu === 'number' ? ef.dfu : getFixtureDfu(kind, codeEdition),
+        wsfuCold: typeof ef.wsfuCold === 'number' ? ef.wsfuCold : wsfu.cold,
+        wsfuHot: typeof ef.wsfuHot === 'number' ? ef.wsfuHot : wsfu.hot,
+        drainSize: (ef.drainSize as PipeNominalSize | null | undefined) ?? spec.minDrainIn,
+        ventSize: (ef.ventSize as PipeNominalSize | null | undefined) ?? spec.minVentIn,
+        supplySize: (ef.supplySize as PipeNominalSize | null | undefined) ?? spec.supplySizeIn,
+      }
+    }),
+  ]
+
+  for (const fix of targetsToConnect) {
+    const conn = planConnectSingleFixture(nodes, fix, {
+      levelId,
+      codeEdition,
+      occupancy,
+      supplyMaterial,
+      dwvMaterial,
+      ...(foundationType ? { foundationType } : {}),
+      existingPipeIds: usedIds,
+    })
+    if (conn.pipeRuns.length > 0) {
+      connectedFixtures += 1
+      for (const r of conn.pipeRuns) {
+        usedIds.add(r.id)
+        allPipeRuns.push(r)
+      }
+    }
+  }
+
+  // Also route cold-water ice-maker lines for newly placed refrigerators & fuel-gas lines for newly placed gas ranges
+  if (newIceMakers.length > 0 || newGasTargets.length > 0) {
+    const levelH = resolveLevelHeightM(nodes, levelId)
+    const anatomy = compileBuildingAnatomy(nodes)
+    const levelPipes = Object.values(nodes).filter(
+      (n) => n.type === 'plumbing:pipe-run' && belongsToLevel(nodes, n, levelId),
+    )
+    const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
+    const sampleSupplyY =
+      Array.isArray(sampleSupply?.path) && sampleSupply.path.length >= 2
+        ? Number((sampleSupply.path[Math.floor(sampleSupply.path.length / 2)] as Vec3 | undefined)?.[1] ?? -0.16)
+        : null
+    const resolvedFound: FoundationType =
+      foundationType ?? (sampleSupplyY !== null && sampleSupplyY > 1.2 ? 'slab' : 'crawlspace')
+    const supplyPlaneY = resolvedFound === 'slab' ? levelH - 0.25 : -0.16
+    const legalCavityGraph =
+      walls.length > 0
+        ? compileLegalCavityGraph(anatomy, levelId, {
+            roofClearanceM: 0.1,
+            subFloorElevationM: resolvedFound === 'slab' ? -0.35 : -0.24,
+          })
+        : undefined
+    const occupancyGrid = anatomy.createOccupancyGrid(levelId, { forTrade: 'plumbing' })
+    const obstacles = mapOccupancyObstaclesToPlumbing(occupancyGrid.obstacles)
+    const cavityContext: PlumbingCavityContext = {
+      nodes,
+      levelId,
+      anatomy,
+      ...(legalCavityGraph ? { graph: legalCavityGraph } : {}),
+      occupancy: occupancyGrid,
+    }
+    const maxRoofYAt = anatomy.getRoofShell(levelId, {
+      wallBounds: bounds,
+      fallbackPitchRiseOver12: 6,
+      clampOverhangToEave: true,
+    }).roofEnvelopeY
+    let auxSeq = 1
+    const nextAuxPipeId = () => {
+      while (usedIds.has(`plumbpipe_sync_${auxSeq}`)) auxSeq += 1
+      const id = `plumbpipe_sync_${auxSeq++}`
+      usedIds.add(id)
+      return id
+    }
+
+    const supplySourceNode =
+      Object.values(nodes).find(
+        (n) =>
+          n.type === 'plumbing:manifold' &&
+          n.manifoldKind !== 'gas-csst' &&
+          belongsToLevel(nodes, n, levelId) &&
+          Array.isArray(n.position),
+      ) ??
+      Object.values(nodes).find(
+        (n) =>
+          n.type === 'plumbing:equipment' &&
+          typeof n.equipmentKind === 'string' &&
+          n.equipmentKind.startsWith('water-heater-') &&
+          belongsToLevel(nodes, n, levelId) &&
+          Array.isArray(n.position),
+      )
+    if (supplySourceNode && Array.isArray(supplySourceNode.position)) {
+      const sPos = supplySourceNode.position as Vec3
+      const origin: Vec3 = [
+        Number(sPos[0]) + 0.08,
+        supplySourceNode.type === 'plumbing:manifold' ? Number(sPos[1]) : 1.45,
+        Number(sPos[2]),
+      ]
+      for (const fridge of newIceMakers) {
+        const route = routePressurizedPipeRun({
+          from: origin,
+          to: fridge.pos,
+          routingPlaneY: supplyPlaneY,
+          nominalSize: '1/2"',
+          material: supplyMaterial,
+          euclideanInCavity: false,
+          obstacles,
+          buildingBounds: bounds,
+          maxRoofYAt,
+          cavityContext,
+        })
+        allPipeRuns.push({
+          id: nextAuxPipeId(),
+          name: `1/2" Cold Ice-Maker Line (${fridge.name})`,
+          system: 'cold-water',
+          material: supplyMaterial,
+          nominalSize: '1/2"',
+          path: route.path,
+          slopeInPerFt: 0,
+          dfuLoad: 0,
+          wsfuLoad: fridge.wsfuCold,
+          gasBtuh: 0,
+          sourceNodeId: supplySourceNode.id,
+          targetNodeId: fridge.sourceId,
+          hasCleanout: false,
+          hasSedimentTrap: false,
+          hasShutoffWithin6Ft: true,
+          isHorizontalSanTee: false,
+          isMainVentStack: false,
+        })
+        connectedFixtures += 1
+      }
+    }
+
+    const gasMeter = Object.values(nodes).find(
+      (n) =>
+        n.type === 'plumbing:equipment' &&
+        n.equipmentKind === 'gas-meter' &&
+        belongsToLevel(nodes, n, levelId) &&
+        Array.isArray(n.position),
+    )
+    if (gasMeter && Array.isArray(gasMeter.position)) {
+      const gPos = gasMeter.position as Vec3
+      for (const target of newGasTargets) {
+        const prelim = sizeFuelGasPipe({ totalBtuh: target.btuh, longestRunFt: 40, material: 'black-iron' })
+        const gasRoute = routePressurizedPipeRun({
+          from: [Number(gPos[0]), Number(gPos[1]), Number(gPos[2])],
+          to: target.pos,
+          routingPlaneY: supplyPlaneY - 0.06,
+          nominalSize: prelim.recommendedSize,
+          material: 'black-iron',
+          euclideanInCavity: false,
+          obstacles,
+          buildingBounds: bounds,
+          maxRoofYAt,
+          cavityContext,
+        })
+        const sized = sizeFuelGasPipe({
+          totalBtuh: target.btuh,
+          longestRunFt: Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt, gasRoute.lengthFt),
+          material: 'black-iron',
+        })
+        allPipeRuns.push({
+          id: nextAuxPipeId(),
+          name: `${sized.recommendedSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
+          system: 'fuel-gas',
+          material: 'black-iron',
+          nominalSize: sized.recommendedSize,
+          path: gasRoute.path,
+          slopeInPerFt: 0,
+          dfuLoad: 0,
+          wsfuLoad: 0,
+          gasBtuh: target.btuh,
+          sourceNodeId: gasMeter.id,
+          targetNodeId: target.sourceId,
+          hasCleanout: false,
+          hasSedimentTrap: true,
+          hasShutoffWithin6Ft: true,
+          isHorizontalSanTee: false,
+          isMainVentStack: false,
+        })
+        connectedFixtures += 1
+      }
+    }
+  }
+
+  return {
+    fellBackToFullAutoPopulate: false,
+    fixtures: newFixtures,
+    pipeRuns: allPipeRuns,
+    newlyLinkedFurnishings,
+    connectedFixtures,
+    summary:
+      newFixtures.length === 0 && allPipeRuns.length === 0
+        ? 'All placed furnishings and plumbing fixtures on this level are already connected.'
+        : `Synced ${newlyLinkedFurnishings} real-world fixture(s) (${newFixtures.length} rough-in(s)) and routed ${allPipeRuns.length} supply/DWV/vent pipe run(s) across ${connectedFixtures} fixture(s).`,
   }
 }

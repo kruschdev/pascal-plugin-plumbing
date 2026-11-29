@@ -75,6 +75,9 @@ export const PlumbingFixtureNode = BaseNode.extend({
   hasVacuumBreaker: z.boolean().default(false),
   hasPTrap: z.boolean().default(true),
   electricalDemand: ElectricalDemandSchema.nullable().optional(),
+  furnishingSourceId: z.string().optional(),
+  catalogSku: z.string().optional(),
+  roughInOnly: z.boolean().optional(),
 })
 
 export type PlumbingFixtureNode = z.infer<typeof PlumbingFixtureNode>
@@ -120,7 +123,10 @@ export function buildPlumbingFixtureGeometry(
 ): Group {
   const group = new Group()
   group.name = `plumbing-fixture-${node.id}`
-  const cad = buildFixtureCad({ fixtureKind: node.fixtureKind as FixtureKind })
+  const cad = buildFixtureCad({
+    fixtureKind: node.fixtureKind as FixtureKind,
+    roughInOnly: Boolean(node.roughInOnly),
+  })
   const spec = FIXTURE_SPECS[node.fixtureKind as FixtureKind]
   // Offset CAD by nominal rough-in height (not -node.position[1]) so Y-axis dragging moves the 3D fixture naturally
   if (
@@ -211,7 +217,7 @@ export const plumbingFixtureRenderDefinition: NodeDefinition<typeof PlumbingFixt
     snappable: {},
   },
   geometry: buildPlumbingFixtureGeometry,
-  geometryKey: (n) => JSON.stringify([n.fixtureKind]),
+  geometryKey: (n) => JSON.stringify([n.fixtureKind, Boolean(n.roughInOnly)]),
   ports: getPlumbingFixturePorts,
   floorplan: buildPlumbingFixtureFloorplan,
   presentation: {
