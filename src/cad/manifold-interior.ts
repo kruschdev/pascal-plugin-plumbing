@@ -24,8 +24,31 @@ export function buildManifoldCad(params: {
   manifoldKind: ManifoldKind
   portCount?: number
   coverRemoved?: boolean
+  roughInOnly?: boolean
 }): Group {
-  const { manifoldKind, portCount = 12, coverRemoved = false } = params
+  const { manifoldKind, portCount = 12, coverRemoved = false, roughInOnly = false } = params
+  if (roughInOnly) {
+    // Compact stub-out union & supply inlet nipples only (avoids 3D Z-fighting over a placed real-world manifold SKU)
+    const pool = createPlumbingMaterialPool()
+    const g = new Group()
+    g.name = `plumbing-manifold-${manifoldKind}-rough-in`
+    const stubMat = manifoldKind === 'gas-csst' ? pool.csstYellow : pool.brass
+    const collarGeo = new CylinderGeometry(0.018, 0.018, 0.05, 12)
+    if (manifoldKind === 'gas-csst') {
+      const m = new Mesh(collarGeo, stubMat)
+      m.position.set(0, -0.18, 0.02)
+      g.add(m)
+    } else {
+      const hotStub = new Mesh(collarGeo, pool.pexHotRed)
+      hotStub.position.set(-0.085, -0.18, 0.02)
+      const coldStub = new Mesh(collarGeo, pool.pexColdBlue)
+      coldStub.position.set(0.085, -0.18, 0.02)
+      const bracket = new Mesh(new BoxGeometry(0.22, 0.02, 0.016), pool.galvanizedSteel)
+      bracket.position.set(0, -0.18, 0.01)
+      g.add(hotStub, coldStub, bracket)
+    }
+    return g
+  }
   return buildWiredManifoldCutawayCad({
     manifoldKind,
     portCount,

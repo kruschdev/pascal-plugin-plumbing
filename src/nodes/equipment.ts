@@ -69,7 +69,7 @@ export const PlumbingEquipmentNode = BaseNode.extend({
   electricalDemand: ElectricalDemandSchema.nullable().optional(),
   furnishingSourceId: z.string().optional(),
   catalogSku: z.string().optional(),
-  roughInOnly: z.boolean().optional(),
+  roughInOnly: z.boolean().default(false),
 })
 
 export type PlumbingEquipmentNode = z.infer<typeof PlumbingEquipmentNode>
@@ -216,6 +216,19 @@ export function buildPlumbingEquipmentFloorplan(
         : '#2563eb'
   const stroke = selected && view?.palette ? view.palette.selectedStroke : baseStroke
 
+  if (node.roughInOnly) {
+    const r = 0.09
+    const children: FloorplanGeometry[] = [
+      { kind: 'circle', cx, cy: cz, r, fill: baseStroke, fillOpacity: 0.25, stroke, strokeWidth: 0.02 },
+      { kind: 'line', x1: cx - r, y1: cz, x2: cx + r, y2: cz, stroke, strokeWidth: 0.015 },
+      { kind: 'line', x1: cx, y1: cz - r, x2: cx, y2: cz + r, stroke, strokeWidth: 0.015 },
+    ]
+    if (selected) {
+      children.push({ kind: 'move-handle', point: [cx, cz] })
+    }
+    return { kind: 'group', children }
+  }
+
   const rectDims = RECT_EQUIPMENT_FOOTPRINTS[node.equipmentKind as EquipmentKind]
   const children: FloorplanGeometry[] = []
 
@@ -291,6 +304,7 @@ export const plumbingEquipmentRenderDefinition: NodeDefinition<typeof PlumbingEq
     hasTpDischarge: true,
     hasExpansionTank: true,
     electricalDemand: getEquipmentElectricalDemand('water-heater-tank-electric', 4500),
+    roughInOnly: false,
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },

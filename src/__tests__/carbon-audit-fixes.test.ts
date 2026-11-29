@@ -480,6 +480,7 @@ describe('Phase 1 Gemini 4 Carbon Audit Regression Suite (BUG-01..19, OPT-01..05
       portCount: 8,
       supplyMaterial: 'csst',
       coverRemoved: true,
+      roughInOnly: false,
     }
     const gasPorts = getPlumbingManifoldPorts(gasMan)
     expect(gasPorts.length).toBe(1)

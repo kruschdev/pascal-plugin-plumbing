@@ -132,6 +132,9 @@ export type PlannedManifoldSpec = {
   portCount: number
   supplyMaterial: PipeMaterial
   coverRemoved: boolean
+  furnishingSourceId?: string
+  catalogSku?: string
+  roughInOnly?: boolean
 }
 
 export type PlannedFixtureSpec = {
@@ -278,11 +281,17 @@ export function getFixtureSupplyPoint(
 }
 
 function resolveNodeWidthMeters(node: SceneNodeLike, fallbackM: number): number {
-  if (typeof node.widthM === 'number' && Number.isFinite(node.widthM) && node.widthM > 0.2) {
+  if (typeof node.widthM === 'number' && Number.isFinite(node.widthM) && node.widthM > 0.2 && node.widthM <= 5) {
     return node.widthM
   }
   const dimsMm = node.dimensionsMm as ReadonlyArray<number> | undefined
-  if (Array.isArray(dimsMm) && typeof dimsMm[0] === 'number' && dimsMm[0] > 200) {
+  if (
+    Array.isArray(dimsMm) &&
+    typeof dimsMm[0] === 'number' &&
+    Number.isFinite(dimsMm[0]) &&
+    dimsMm[0] > 200 &&
+    dimsMm[0] <= 5000
+  ) {
     return dimsMm[0] / 1000
   }
   const name = String(node.name ?? '')
@@ -335,14 +344,14 @@ export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): Furni
     return null
   }
   if (
-    /\b(sconce|chandelier|pendant|vanity\s*(?:bar|light)|ceiling\s*fan|lantern|lamp|recessed|under[- ]?cabinet)\b/.test(
+    /\b(sconce|chandelier|pendant|vanity\s*(?:bar|light)|ceiling\s*fan|lantern|lamp|recessed\s*(?:light|can|downlight|troffer)|under[- ]?cabinet)\b/.test(
       hay,
     )
   ) {
     return null
   }
   if (
-    /\brug\b|\bmat\b|towel|curtain|paper|\broll\b|brush|holder|caddy|soap|dispenser|sculpture|statue|ornate|mirror|\bshelf\b|hamper|basket|plant|planter|artwork|pillow|\bsofa\b|\bchair\b|\bdesk\b|nightstand|dresser|bookcase|\btv\b|television|speaker|monitor|laptop|projector/.test(
+    /\brug\b|\bmat\b|towel|curtain|\bpaper\b|\broll\b|brush|holder|caddy|soap|dispenser|sculpture|statue|ornate|mirror|\bshelf\b|hamper|basket|\bplant(?:er|s)?\b|artwork|pillow|\bsofa\b|\bchair\b|\bdesk\b|nightstand|dresser|bookcase|\btv\b|television|speaker|monitor|laptop|projector/.test(
       hay,
     )
   ) {
@@ -379,7 +388,7 @@ export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): Furni
 
   // 2. Real-world PEX Manifold SKU (`plumbing-pex-manifold`, Sioux Chief)
   if (recipeId === 'plumbing-pex-manifold' || (sku && /^SC-PEX-MAN/i.test(sku))) {
-    const portMatch = hay.match(/\b(\d{1,2})\s*-?\s*port/) ?? (sku ? sku.match(/MAN(\d{1,2})/i) : null)
+    const portMatch = hay.match(/\b(\d{1,2})\s*-?\s*port/) ?? (sku ? sku.match(/MAN-?(\d{1,2})/i) : null)
     const portCount = portMatch ? Math.max(4, Math.min(36, Number(portMatch[1]))) : 12
     return {
       role: 'manifold',
@@ -404,7 +413,10 @@ export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): Furni
   }
 
   // 4. French-Door Refrigerator -> 1/2" Cold-Water Ice-Maker Supply Line (no hot, no drain)
-  if (recipeId === 'appliance-french-fridge' || /\b(?:refrigerator|fridge|ice.?maker)\b/.test(hay)) {
+  if (
+    (recipeId === 'appliance-french-fridge' || /\b(?:refrigerator|fridge|ice.?maker)\b/.test(hay)) &&
+    !/\b(?:mini[- ]?fridge|wine[- ]?(?:fridge|cooler)|beverage)\b/.test(hay)
+  ) {
     return {
       role: 'ice-maker',
       wsfuCold: 0.5,
@@ -417,8 +429,9 @@ export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): Furni
   // Check name/SKU directly so shared recipeId `appliance-washer-dryer` never masks dedicated dryer SKUs like LG-DLEX4000B.
   const nameAndSku = `${rawName} ${sku ?? ''}`.toLowerCase()
   if (
-    (/\bdryer\b/.test(nameAndSku) && !/\bwasher\b|washing/.test(nameAndSku)) ||
-    Boolean(sku && /^(LG-DLEX|LG-DLGX|SAM-DVE|SAM-DVG|WHP-WED|WHP-WGD)/i.test(sku))
+    !(/\b(?:hair|blow|hand)\s*dryer\b/.test(hay)) &&
+    ((/\bdryer\b/.test(nameAndSku) && !/\bwasher\b|washing/.test(nameAndSku)) ||
+      Boolean(sku && /^(LG-DLEX|LG-DLGX|SAM-DVE|SAM-DVG|WHP-WED|WHP-WGD)/i.test(sku)))
   ) {
     return {
       role: 'dryer',
@@ -475,7 +488,9 @@ export function inferCatalogOrFurnishingPlumbingRole(node: SceneNodeLike): Furni
   else if (/bar.?sink/.test(hay)) kind = 'bar-sink'
   else if (/vanity|lavatory|basin|bathroom.?sink|\bsink\b/.test(hay)) kind = 'lavatory'
   else if (/dishwasher/.test(hay)) kind = 'dishwasher'
-  else if (/washing.?machine|clothes.?washer|\bwasher\b/.test(hay)) kind = 'clothes-washer'
+  else if (!/\b(?:pressure|bottle|glass)\s*washer\b/.test(hay) && /washing.?machine|clothes.?washer|\bwasher\b/.test(hay)) {
+    kind = 'clothes-washer'
+  }
   else if (/disposal|disposer/.test(hay)) kind = 'garbage-disposal'
   else if (/floor.?drain/.test(hay)) kind = 'floor-drain'
   else if (/grease.?(?:trap|interceptor)/.test(hay)) kind = 'grease-interceptor'
@@ -634,6 +649,124 @@ function sceneBounds(walls: ReadonlyArray<WallSegment2D>, rooms: ReadonlyArray<R
   }
 }
 
+function isFiniteVec3(pos: unknown): pos is Vec3 {
+  return (
+    Array.isArray(pos) &&
+    pos.length >= 3 &&
+    Number.isFinite(Number(pos[0])) &&
+    Number.isFinite(Number(pos[1])) &&
+    Number.isFinite(Number(pos[2]))
+  )
+}
+
+function distancePointToPolygon2D(px: number, pz: number, poly: ReadonlyArray<readonly [number, number]>): number {
+  if (poly.length < 3) return Infinity
+  if (pointInPolygon2D(px, pz, poly)) return 0
+  let best = Infinity
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]!
+    const b = poly[(i + 1) % poly.length]!
+    const dx = b[0] - a[0]
+    const dz = b[1] - a[1]
+    const lenSq = dx * dx + dz * dz
+    const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / lenSq)) : 0
+    const cx = a[0] + dx * t
+    const cz = a[1] + dz * t
+    const d = Math.hypot(px - cx, pz - cz)
+    if (d < best) best = d
+  }
+  return best
+}
+
+function resolveIndoorRoomForPoint(
+  px: number,
+  pz: number,
+  indoorRooms: ReadonlyArray<RoomPolygon2D>,
+  nearWall: { wall: WallSegment2D } | null | undefined,
+): RoomPolygon2D | undefined {
+  const direct = indoorRooms.find((r) => pointInPolygon2D(px, pz, r.polygon))
+  if (direct) return direct
+  // Wall-hosted or wall-flush furnishings can land right on a zone boundary; probe ±0.25 m along wall normal.
+  if (nearWall) {
+    const { nx, nz } = nearWall.wall
+    for (const sign of [1, -1] as const) {
+      const probeX = px + nx * sign * 0.25
+      const probeZ = pz + nz * sign * 0.25
+      const hit = indoorRooms.find((r) => pointInPolygon2D(probeX, probeZ, r.polygon))
+      if (hit) return hit
+    }
+  }
+  let bestRoom: RoomPolygon2D | undefined
+  let bestDist = 0.30
+  for (const r of indoorRooms) {
+    const d = distancePointToPolygon2D(px, pz, r.polygon)
+    if (d <= bestDist) {
+      bestDist = d
+      bestRoom = r
+    }
+  }
+  return bestRoom
+}
+
+function resolveVentOriginForFixture(
+  pos: Vec3,
+  wallId: string | undefined,
+  wallById: ReadonlyMap<string, WallSegment2D>,
+  walls: ReadonlyArray<WallSegment2D>,
+  hitsOpening?: (x: number, z: number) => boolean,
+): Vec3 {
+  const hostWall = wallId ? wallById.get(wallId) : undefined
+  if (hostWall) {
+    const hostSnap = nearestWallToPoint(pos[0], pos[2], [hostWall])
+    if (
+      hostSnap &&
+      hostSnap.distanceM > 0.03 &&
+      hostSnap.distanceM <= 1.05 &&
+      (!hitsOpening || !hitsOpening(hostSnap.point[0], hostSnap.point[1]))
+    ) {
+      return [round2(hostSnap.point[0]), pos[1], round2(hostSnap.point[1])]
+    }
+  }
+  const ventWallSnap = nearestWallToPoint(pos[0], pos[2], walls)
+  if (
+    ventWallSnap &&
+    ventWallSnap.distanceM > 0.03 &&
+    ventWallSnap.distanceM <= 1.05 &&
+    (!hitsOpening || !hitsOpening(ventWallSnap.point[0], ventWallSnap.point[1]))
+  ) {
+    return [round2(ventWallSnap.point[0]), pos[1], round2(ventWallSnap.point[1])]
+  }
+  return pos
+}
+
+function inferFoundationFromSupplyPipes(levelPipes: ReadonlyArray<SceneNodeLike>): FoundationType {
+  let sawSubFloorHoriz = false
+  for (const p of levelPipes) {
+    if (p.system !== 'cold-water' && p.system !== 'hot-water') continue
+    if (!Array.isArray(p.path) || p.path.length < 2) continue
+    const pts = p.path as ReadonlyArray<Vec3>
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1]!
+      const b = pts[i]!
+      if (!isFiniteVec3(a) || !isFiniteVec3(b)) continue
+      const horiz = Math.hypot(Number(b[0]) - Number(a[0]), Number(b[2]) - Number(a[2]))
+      const dy = Math.abs(Number(b[1]) - Number(a[1]))
+      if (horiz > 0.25 && dy < 0.05) {
+        const y = (Number(a[1]) + Number(b[1])) / 2
+        if (y > 1.2) return 'slab'
+        if (y < 0.0) sawSubFloorHoriz = true
+      }
+    }
+  }
+  if (sawSubFloorHoriz) return 'crawlspace'
+  const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
+  const sampleSupplyY =
+    Array.isArray(sampleSupply?.path) && sampleSupply.path.length >= 2
+      ? Number((sampleSupply.path[Math.floor(sampleSupply.path.length / 2)] as Vec3 | undefined)?.[1] ?? -0.16)
+      : null
+  return sampleSupplyY !== null && sampleSupplyY > 1.2 ? 'slab' : 'crawlspace'
+}
+
 /**
  * Plan a complete IPC/UPC/IFGC plumbing layout for a Pascal level.
  */
@@ -656,16 +789,21 @@ export function planPlumbingAutoPopulate(
   } = options
 
   const sceneGasAppliances: Array<{ id: string; name: string; pos: Vec3; btuh: number }> = []
+  const sceneGasIds = new Set<string>()
+  const pushGasAppliance = (entry: { id: string; name: string; pos: Vec3; btuh: number }) => {
+    if (sceneGasIds.has(entry.id)) return
+    sceneGasIds.add(entry.id)
+    sceneGasAppliances.push(entry)
+  }
   for (const n of Object.values(nodes)) {
     if (!belongsToLevel(nodes, n, levelId)) continue
     if (
       (n.type === 'hvac:equipment' || (n.type === 'plumbing:equipment' && n.equipmentKind !== 'gas-meter')) &&
       typeof n.gasBtuh === 'number' &&
       n.gasBtuh > 0 &&
-      Array.isArray(n.position) &&
-      n.position.length >= 3
+      isFiniteVec3(n.position)
     ) {
-      sceneGasAppliances.push({
+      pushGasAppliance({
         id: n.id,
         name: typeof n.name === 'string' && n.name ? n.name : n.id,
         pos: [Number(n.position[0]), Math.max(0.45, Number(n.position[1]) + 0.45), Number(n.position[2])],
@@ -917,7 +1055,9 @@ export function planPlumbingAutoPopulate(
     portCount: number
     pos: Vec3
     rot: number
+    roomPolygon?: ReadonlyArray<readonly [number, number]>
     sku?: string
+    label: string
   } | null = null
   const discoveredIceMakers: Array<{
     sourceId: string
@@ -935,16 +1075,16 @@ export function planPlumbingAutoPopulate(
     rot: number
     isGas: boolean
     roomName: string
+    sku?: string
   }> = []
 
   for (const n of Object.values(nodes)) {
     if (!belongsToLevel(nodes, n, levelId)) continue
     const role = inferCatalogOrFurnishingPlumbingRole(n)
     if (!role) continue
-    if (!Array.isArray(n.position) || n.position.length < 3) continue
+    if (!isFiniteVec3(n.position)) continue
     let rawPx = Number(n.position[0])
     let rawPz = Number(n.position[2])
-    if (!Number.isFinite(rawPx) || !Number.isFinite(rawPz)) continue
     const hostWall = typeof n.parentId === 'string' ? wallById.get(n.parentId) : undefined
     if (hostWall) {
       // Wall-parented Pascal items (e.g. wall-mounted showerheads / sinks) store wall-local [u, y, localZ].
@@ -967,10 +1107,10 @@ export function planPlumbingAutoPopulate(
       // Skip outdoor items located outside the walled building envelope
       continue
     }
-    const room = indoorRooms.find((r) => pointInPolygon2D(rawPx, rawPz, r.polygon))
     const nearWall = hostWall
       ? { wall: hostWall, t: 0.5, point: [rawPx, rawPz] as const, distanceM: 0 }
       : nearestWallToPoint(rawPx, rawPz, walls)
+    const room = resolveIndoorRoomForPoint(rawPx, rawPz, indoorRooms, nearWall)
     const rot =
       typeof n.rotation === 'number' && Number.isFinite(n.rotation)
         ? n.rotation
@@ -1005,7 +1145,9 @@ export function planPlumbingAutoPopulate(
           portCount: role.portCount,
           pos: [round2(rawPx), 1.35, round2(rawPz)],
           rot,
+          ...(room?.polygon ? { roomPolygon: room.polygon } : {}),
           ...(role.sku ? { sku: role.sku } : {}),
+          label: role.label,
         }
       }
       continue
@@ -1014,7 +1156,7 @@ export function planPlumbingAutoPopulate(
     if (role.role === 'gas-appliance') {
       const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
       const [cx, cz] = walls.length > 0 ? clampToBoundsXZ(gx, gz, 0.12) : [gx, gz]
-      sceneGasAppliances.push({
+      pushGasAppliance({
         id: n.id,
         name: role.sku ? `${roomLabel} ${role.label} [${role.sku}]` : `${roomLabel} ${role.label}`,
         pos: [cx, 0.45, cz],
@@ -1046,13 +1188,14 @@ export function planPlumbingAutoPopulate(
         rot,
         isGas: role.isGas,
         roomName: roomLabel,
+        ...(role.sku ? { sku: role.sku } : {}),
       })
       if (role.isGas) {
         const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
         const [cx, cz] = walls.length > 0 ? clampToBoundsXZ(gx, gz, 0.12) : [gx, gz]
-        sceneGasAppliances.push({
+        pushGasAppliance({
           id: n.id,
-          name: `${roomLabel} Gas Dryer`,
+          name: role.sku ? `${roomLabel} Gas Dryer [${role.sku}]` : `${roomLabel} Gas Dryer`,
           pos: [cx, 0.45, cz],
           btuh: 22000,
         })
@@ -1064,16 +1207,17 @@ export function planPlumbingAutoPopulate(
     const spec = FIXTURE_SPECS[role.fixtureKind]
     if (role.basins === 2) {
       const halfSpan = Math.min(0.42, Math.max(0.24, role.widthM * 0.25))
+      // Nudge the vanity center once and apply the same delta to both basins so symmetric spacing is preserved.
+      const [centerX, centerZ] = nudgeOffFloorGirder(rawPx, rawPz, 0.12, undefined, room?.polygon)
       const sides: ReadonlyArray<{ sign: -1 | 1; suffix: string }> = [
         { sign: -1, suffix: 'Left Basin' },
         { sign: 1, suffix: 'Right Basin' },
       ]
       for (const s of sides) {
-        const [bx, bz] = rotateLocal2D(rawPx, rawPz, s.sign * halfSpan, 0, rot)
-        const [px, pz] = nudgeOffFloorGirder(bx, bz, 0.12, undefined, room?.polygon)
+        const [bx, bz] = rotateLocal2D(centerX, centerZ, s.sign * halfSpan, 0, rot)
         rawPlacedFixtures.push({
           kind: role.fixtureKind,
-          pos: [round2(px), spec.roughInHeightM, round2(pz)],
+          pos: [round2(bx), spec.roughInHeightM, round2(bz)],
           roomName: roomLabel,
           roomId: room?.id,
           rot,
@@ -1171,12 +1315,13 @@ export function planPlumbingAutoPopulate(
 
   const flushType: 'flush-tank' | 'flushometer' = occupancy === 'commercial' ? 'flushometer' : 'flush-tank'
 
+  const placedKitchenSinkByRoomId = new Map<string, PlannedFixtureSpec>()
   for (const pf of placedFixtures) {
     const spec = FIXTURE_SPECS[pf.kind]
     const wsfu = getFixtureWsfu(pf.kind, occupancy)
     const suffixPart = pf.labelSuffix ? ` (${pf.labelSuffix})` : ''
     const skuPart = pf.catalogSku ? ` [${pf.catalogSku}]` : ''
-    fixtures.push({
+    const plannedFix: PlannedFixtureSpec = {
       id: nextFixId(),
       name: `${pf.roomName} ${spec.label}${suffixPart}${skuPart}`,
       fixtureKind: pf.kind,
@@ -1198,7 +1343,11 @@ export function planPlumbingAutoPopulate(
       furnishingSourceId: pf.furnishingSourceId,
       ...(pf.catalogSku ? { catalogSku: pf.catalogSku } : {}),
       roughInOnly: true,
-    })
+    }
+    fixtures.push(plannedFix)
+    if (pf.kind === 'kitchen-sink' && pf.roomId && !placedKitchenSinkByRoomId.has(pf.roomId)) {
+      placedKitchenSinkByRoomId.set(pf.roomId, plannedFix)
+    }
   }
 
   if (bonesMode !== 'import-only') {
@@ -1231,9 +1380,9 @@ export function planPlumbingAutoPopulate(
 
       const nearWall = nearestWallToPoint(room.centroid[0], room.centroid[1], walls)
       const count = missing.length
-      const placedKitchenSinkInRoom = fixtures.find(
-        (f) => f.fixtureKind === 'kitchen-sink' && f.roomName === room.name && f.furnishingSourceId,
-      )
+      const placedKitchenSinkInRoom =
+        placedKitchenSinkByRoomId.get(room.id) ??
+        fixtures.find((f) => f.fixtureKind === 'kitchen-sink' && f.roomName === room.name && f.furnishingSourceId)
 
       for (let i = 0; i < count; i++) {
         const kind = missing[i]!
@@ -1296,11 +1445,12 @@ export function planPlumbingAutoPopulate(
               !fixtures.some((f) => Math.hypot(cx - f.position[0], cz - f.position[2]) < 0.45),
           )
           if (dwCand) {
+            const [dwX, dwZ] = nudgeOffFloorGirder(dwCand[0], dwCand[1], 0.14, undefined, room.polygon)
             fixtures.push({
               id: nextFixId(),
               name: `${room.name} ${spec.label}`,
               fixtureKind: kind,
-              position: [dwCand[0], spec.roughInHeightM, dwCand[1]],
+              position: [dwX, spec.roughInHeightM, dwZ],
               rotation: placedKitchenSinkInRoom.rotation,
               roomName: room.name,
               wallId: placedKitchenSinkInRoom.wallId,
@@ -1920,7 +2070,7 @@ export function planPlumbingAutoPopulate(
       equipmentKind: 'main-shutoff-prv',
       position: waterEntryPos,
       rotation: 0,
-      roomName: placedWaterHeaterSku?.roomName ?? mechRoom?.name ?? 'Utility',
+      roomName: mechRoom?.name ?? placedWaterHeaterSku?.roomName ?? 'Utility',
       electricalDemand: null,
     })
   }
@@ -2011,33 +2161,79 @@ export function planPlumbingAutoPopulate(
   }
 
   let manifoldId: string | undefined
-  const [rawManifoldX, rawManifoldZ] = placedManifoldSku
+  let manifoldRotation = placedManifoldSku?.rot ?? 0
+  let [rawManifoldX, rawManifoldZ] = placedManifoldSku
     ? [placedManifoldSku.pos[0], placedManifoldSku.pos[2]]
     : emitWaterHeater
       ? clampToBoundsXZ(whPos[0] + mechDirX * 0.65, whPos[2] + mechDirZ * 0.65, 0.15)
       : [whPos[0], whPos[2]]
+
+  // Recess an auto-placed PEX Home-Run Manifold flush inside its backing mechanical-room wall stud bay
+  // (instead of floating 0.75 m out in the garage) so all home-run risers enter directly into the wall cavity.
+  if (!placedManifoldSku && walls.length > 0) {
+    const manWall = nearestWallToPoint(rawManifoldX, rawManifoldZ, walls)
+    if (manWall && manWall.distanceM <= 1.25 && manWall.wall.lengthM >= 0.8) {
+      const w = manWall.wall
+      let along = Math.max(0.35, Math.min(w.lengthM - 0.35, w.lengthM * manWall.t))
+      let sx = round2(w.start[0] + w.ux * along)
+      let sz = round2(w.start[1] + w.uz * along)
+      // Ensure manifold doesn't sit directly on top of the water heater or inside a door/window opening
+      if (Math.hypot(sx - whPos[0], sz - whPos[2]) < 0.45 || hitsWallOpening(w.id, along, 0.3, false)) {
+        for (const shift of [-0.65, 0.65, -1.1, 1.1]) {
+          const candAlong = along + shift
+          if (candAlong < 0.35 || candAlong > w.lengthM - 0.35) continue
+          const cx = round2(w.start[0] + w.ux * candAlong)
+          const cz = round2(w.start[1] + w.uz * candAlong)
+          if (Math.hypot(cx - whPos[0], cz - whPos[2]) >= 0.45 && !hitsWallOpening(w.id, candAlong, 0.3, false)) {
+            along = candAlong
+            sx = cx
+            sz = cz
+            break
+          }
+        }
+      }
+      if (!hitsWallOpening(w.id, along, 0.25, false) && !hitsAnyObstacleXZ(sx, sz, 0.2)) {
+        rawManifoldX = sx
+        rawManifoldZ = sz
+        manifoldRotation = round2(Math.atan2(-w.uz, w.ux))
+      }
+    }
+  }
+
   const [nudgedManX, nudgedManZ] = nudgeOffFloorGirder(
     rawManifoldX,
     rawManifoldZ,
     0.25,
     mechNudgeShifts,
-    mechRoom?.polygon,
+    placedManifoldSku?.roomPolygon ?? mechRoom?.polygon,
   )
-  const [manX, manZ] = clampToBoundsXZ(nudgedManX, nudgedManZ, 0.15)
+  // Keep recessed manifold flush inside the wall thickness while staying >= 0.10 m inside outer bounds
+  // so side inlet/outlet nipples (+0.085 m) never protrude past building exterior bounds.
+  const [manX, manZ] = clampToBoundsXZ(nudgedManX, nudgedManZ, 0.12)
   const manifoldPos: Vec3 = [manX, 1.35, manZ]
   if (supplyTopology === 'manifold') {
     manifoldId = nextManId()
-    const minPorts = Math.max(12, placedManifoldSku?.portCount ?? 12)
-    const portCount = Math.min(36, Math.max(minPorts, Math.ceil(((fixtures.length + discoveredIceMakers.length) * 1.6) / 6) * 6))
+    const demandPorts = Math.ceil(((fixtures.length + discoveredIceMakers.length) * 1.6) / 6) * 6
+    const portCount = placedManifoldSku
+      ? Math.min(36, Math.max(4, placedManifoldSku.portCount))
+      : Math.min(36, Math.max(12, demandPorts))
+    const manSkuTag = placedManifoldSku?.sku ? ` [${placedManifoldSku.sku}]` : ''
     manifolds.push({
       id: manifoldId,
-      name: `PEX Home-Run Manifold (${portCount}-Port)`,
+      name: `PEX Home-Run Manifold (${portCount}-Port)${manSkuTag}`,
       manifoldKind: 'pex-homerun',
       position: manifoldPos,
-      rotation: placedManifoldSku?.rot ?? 0,
+      rotation: manifoldRotation,
       portCount,
       supplyMaterial,
       coverRemoved: false,
+      ...(placedManifoldSku
+        ? {
+            furnishingSourceId: placedManifoldSku.sourceId,
+            ...(placedManifoldSku.sku ? { catalogSku: placedManifoldSku.sku } : {}),
+            roughInOnly: true,
+          }
+        : {}),
     })
   }
 
@@ -2644,8 +2840,13 @@ export function planPlumbingAutoPopulate(
       })
 
       if (fix.ventSize) {
+        // Dry re-vent starts at the sanitary tee inside the backing wet-wall cavity (IPC 905.5)
+        // so the vertical vent rises cleanly inside the stud bay instead of out in front of the fixture.
+        const ventOrigin = resolveVentOriginForFixture(fix.position, fix.wallId, wallById, walls, (x, z) =>
+          hitsAnyWallOpeningXZ(x, z, 0.12, false),
+        )
         const ventRoute = routeVentRun({
-          from: fix.position,
+          from: ventOrigin,
           stackPoint: stackPt,
           floodRimHeightM: spec.floodRimHeightM,
           ceilingHeightM: levelH,
@@ -2746,7 +2947,7 @@ export function planPlumbingAutoPopulate(
       })
       const rawHotTarget = getFixtureSupplyPoint(fix, 'hot')
       const [hotTx, hotTz] =
-        walls.length === 0
+        fix.fixtureKind === 'hose-bibb' || walls.length === 0
           ? [rawHotTarget[0], rawHotTarget[2]]
           : clampToBoundsXZ(rawHotTarget[0], rawHotTarget[2], 0.08)
       const hotTarget: Vec3 = [hotTx, rawHotTarget[1], hotTz]
@@ -2978,7 +3179,7 @@ export function planPlumbingAutoPopulate(
         longestRunFt: 40,
         material: 'black-iron',
       })
-      const gasRoute = routePressurizedPipeRun({
+      let gasRoute = routePressurizedPipeRun({
         from: gasSourcePos,
         to: target.pos,
         routingPlaneY: supplyPlaneY - 0.06,
@@ -2995,6 +3196,20 @@ export function planPlumbingAutoPopulate(
         longestRunFt: Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt, gasRoute.lengthFt),
         material: 'black-iron',
       })
+      if (gasSizing.recommendedSize !== prelimGasSizing.recommendedSize) {
+        gasRoute = routePressurizedPipeRun({
+          from: gasSourcePos,
+          to: target.pos,
+          routingPlaneY: supplyPlaneY - 0.06,
+          nominalSize: gasSizing.recommendedSize,
+          material: 'black-iron',
+          euclideanInCavity: false,
+          obstacles,
+          buildingBounds: bounds,
+          maxRoofYAt,
+          cavityContext,
+        })
+      }
       pipeRuns.push({
         id: nextPipeId(),
         name: `${gasSizing.recommendedSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
@@ -3095,9 +3310,16 @@ export function planPlumbingAutoPopulate(
       }
 
       if (bestDryerRoute) {
+        const dryerLabel = dryerAnchor
+          ? dryerAnchor.sku
+            ? `${dryerAnchor.name} [${dryerAnchor.sku}]`
+            : dryerAnchor.name
+          : ''
         pipeRuns.push({
           id: nextPipeId(),
-          name: '4" Rigid Aluminum Dryer Vent (IRC M1502.4)',
+          name: dryerLabel
+            ? `4" Rigid Aluminum Dryer Vent (${dryerLabel}, IRC M1502.4)`
+            : '4" Rigid Aluminum Dryer Vent (IRC M1502.4)',
           system: 'dryer-vent',
           material: dryerMaterial,
           nominalSize: '4"',
@@ -3142,9 +3364,329 @@ export type SingleFixtureConnectResult = {
   hasDwvStack: boolean
 }
 
+type ResolvedSupplySource = {
+  id: string
+  pos: Vec3
+  isManifold: boolean
+  spine?: ReadonlyArray<Vec3>
+}
+
+type PrecompiledLevelRoutingContext = {
+  levelId: string | null
+  occupancy: OccupancyType
+  supplyMaterial: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc'
+  dwvMaterial: 'pvc-dwv' | 'abs-dwv' | 'cast-iron'
+  foundationType: FoundationType
+  supplyPlaneY: number
+  subFloorElevationM: number
+  levelPipes: SceneNodeLike[]
+  walls: WallSegment2D[]
+  wallById: Map<string, WallSegment2D>
+  rooms: RoomPolygon2D[]
+  indoorRooms: RoomPolygon2D[]
+  bounds: ReturnType<typeof sceneBounds>
+  levelH: number
+  obstacles: ReturnType<typeof mapOccupancyObstaclesToPlumbing>
+  cavityContext: PlumbingCavityContext
+  maxRoofYAt: (x: number, z: number) => number
+  bones: ReturnType<typeof extractBonesPlumbingContext>
+  wetWallFitRule: ReturnType<typeof getIpcRuleById>
+  dryerVentRule: ReturnType<typeof getIpcRuleById>
+  dryerVentMaterialRule: ReturnType<typeof getIpcRuleById>
+  hitsOpeningXZ: (x: number, z: number) => boolean
+  clampXZ: (x: number, z: number, margin?: number) => [number, number]
+  coldSupplySource: ResolvedSupplySource | null
+  hotSupplySource: ResolvedSupplySource | null
+  mainStack: SceneNodeLike | null
+  stackPt: readonly [number, number] | null
+}
+
+function nearestPointOnPipeSpine(spine: ReadonlyArray<Vec3>, x: number, z: number, fallbackY: number): Vec3 {
+  let bestPt: Vec3 = spine[0] ?? [x, fallbackY, z]
+  let bestDist = Infinity
+  for (let i = 1; i < spine.length; i++) {
+    const a = spine[i - 1]!
+    const b = spine[i]!
+    const dx = b[0] - a[0]
+    const dz = b[2] - a[2]
+    const lenSq = dx * dx + dz * dz
+    if (lenSq < 1e-4) continue
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[2]) * dz) / lenSq))
+    const px = a[0] + dx * t
+    const py = a[1] + (b[1] - a[1]) * t
+    const pz = a[2] + dz * t
+    const d = Math.hypot(x - px, z - pz)
+    if (d < bestDist) {
+      bestDist = d
+      bestPt = [round2(px), round2(py), round2(pz)]
+    }
+  }
+  return bestPt
+}
+
+function buildLevelRoutingContext(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId: string | null,
+  occupancy: OccupancyType,
+  options: {
+    supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc'
+    dwvMaterial?: 'pvc-dwv' | 'abs-dwv' | 'cast-iron'
+    foundationType?: FoundationType
+  } = {},
+): PrecompiledLevelRoutingContext {
+  const levelPipes = Object.values(nodes).filter(
+    (n) => n.type === 'plumbing:pipe-run' && belongsToLevel(nodes, n, levelId),
+  )
+  const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
+  const sampleDwv = levelPipes.find((p) => p.system === 'dwv-drain' || p.system === 'dwv-vent')
+  const supplyMaterial: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc' =
+    options.supplyMaterial ??
+    (sampleSupply &&
+    (sampleSupply.material === 'pex-a' ||
+      sampleSupply.material === 'pex-b' ||
+      sampleSupply.material === 'copper-l' ||
+      sampleSupply.material === 'cpvc')
+      ? sampleSupply.material
+      : 'pex-a')
+  const dwvMaterial: 'pvc-dwv' | 'abs-dwv' | 'cast-iron' =
+    options.dwvMaterial ??
+    (sampleDwv &&
+    (sampleDwv.material === 'pvc-dwv' || sampleDwv.material === 'abs-dwv' || sampleDwv.material === 'cast-iron')
+      ? sampleDwv.material
+      : 'pvc-dwv')
+
+  const walls = extractWallSegments(nodes, levelId)
+  const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
+  const rooms = extractRoomPolygons(nodes, levelId, occupancy)
+  const bounds = sceneBounds(walls, rooms)
+  const indoorRooms = rooms.filter((r) => {
+    if (r.category === 'exterior') return false
+    if (walls.length > 0) {
+      const [cx, cz] = r.centroid
+      if (
+        cx < bounds.minX - 0.15 ||
+        cx > bounds.maxX + 0.15 ||
+        cz < bounds.minZ - 0.15 ||
+        cz > bounds.maxZ + 0.15
+      ) {
+        return false
+      }
+    }
+    return true
+  })
+  const levelH = resolveLevelHeightM(nodes, levelId)
+  const anatomy = compileBuildingAnatomy(nodes)
+
+  const foundationType: FoundationType = options.foundationType ?? inferFoundationFromSupplyPipes(levelPipes)
+  const supplyPlaneY = foundationType === 'slab' ? levelH - 0.25 : -0.16
+  const subFloorElevationM = foundationType === 'slab' ? -0.35 : -0.24
+
+  const legalCavityGraph =
+    walls.length > 0
+      ? compileLegalCavityGraph(anatomy, levelId, { roofClearanceM: 0.1, subFloorElevationM })
+      : undefined
+  const occupancyGrid = anatomy.createOccupancyGrid(levelId, { forTrade: 'plumbing' })
+  const obstacles = mapOccupancyObstaclesToPlumbing(occupancyGrid.obstacles)
+  const cavityContext: PlumbingCavityContext = {
+    nodes,
+    levelId,
+    anatomy,
+    ...(legalCavityGraph ? { graph: legalCavityGraph } : {}),
+    occupancy: occupancyGrid,
+  }
+  const maxRoofYAt = anatomy.getRoofShell(levelId, {
+    wallBounds: bounds,
+    fallbackPitchRiseOver12: 6,
+    clampOverhangToEave: true,
+  }).roofEnvelopeY
+
+  const wallOpenings = mapCanonicalWallsToOpenings(anatomy.getWalls(levelId))
+  const openingsByWall = new Map<string, WallOpeningSpan[]>()
+  for (const op of wallOpenings) {
+    let list = openingsByWall.get(op.wallId)
+    if (!list) {
+      list = []
+      openingsByWall.set(op.wallId, list)
+    }
+    list.push(op)
+  }
+  const hitsOpeningXZ = (cx: number, cz: number): boolean => {
+    for (const w of walls) {
+      const ops = openingsByWall.get(w.id)
+      if (!ops || ops.length === 0) continue
+      const dx = cx - w.start[0]
+      const dz = cz - w.start[1]
+      const along = dx * w.ux + dz * w.uz
+      const perp = Math.abs(dx * w.nx + dz * w.nz)
+      if (perp > w.thicknessM / 2 + 0.12) continue
+      if (ops.some((op) => along >= op.startU - 0.12 && along <= op.endU + 0.12)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const clampXZ = (x: number, z: number, margin = 0.08): [number, number] => {
+    if (walls.length === 0) return [round2(x), round2(z)]
+    const minX = bounds.minX + margin
+    const maxX = bounds.maxX - margin
+    const minZ = bounds.minZ + margin
+    const maxZ = bounds.maxZ - margin
+    return [
+      round2(minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : bounds.cx),
+      round2(minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, z)) : bounds.cz),
+    ]
+  }
+
+  // Find active water supply sources: PEX/Copper manifold -> existing cold/hot trunk or riser -> on-level WH -> lower-level WH riser
+  const manifold = Object.values(nodes).find(
+    (n) =>
+      n.type === 'plumbing:manifold' &&
+      n.manifoldKind !== 'gas-csst' &&
+      belongsToLevel(nodes, n, levelId) &&
+      isFiniteVec3(n.position),
+  )
+  const waterHeater = Object.values(nodes).find(
+    (n) =>
+      n.type === 'plumbing:equipment' &&
+      typeof n.equipmentKind === 'string' &&
+      n.equipmentKind.startsWith('water-heater-') &&
+      belongsToLevel(nodes, n, levelId) &&
+      isFiniteVec3(n.position),
+  )
+  const isGroundStory = isGroundOrLowestWalledLevel(nodes, levelId)
+  const lowerWalledLevelIds = !isGroundStory ? getLowerWalledLevelIds(nodes, levelId) : []
+  const lowerWaterHeater = !isGroundStory
+    ? (Object.values(nodes).find(
+        (n) =>
+          n.type === 'plumbing:equipment' &&
+          typeof n.equipmentKind === 'string' &&
+          n.equipmentKind.startsWith('water-heater-') &&
+          isFiniteVec3(n.position) &&
+          lowerWalledLevelIds.some((lid) => belongsToLevel(nodes, n, lid)),
+      ) ?? null)
+    : null
+
+  const findTrunkOrRiser = (sys: 'cold-water' | 'hot-water'): ResolvedSupplySource | null => {
+    const trunk = levelPipes.find(
+      (p) =>
+        p.system === sys &&
+        typeof p.name === 'string' &&
+        /\btrunk\b/i.test(p.name) &&
+        Array.isArray(p.path) &&
+        p.path.length >= 2,
+    )
+    if (trunk) {
+      const spine = (trunk.path as Vec3[]).filter(isFiniteVec3)
+      if (spine.length >= 2) {
+        return { id: trunk.id, pos: spine[0]!, isManifold: false, spine }
+      }
+    }
+    const riser = levelPipes.find(
+      (p) =>
+        p.system === sys &&
+        typeof p.name === 'string' &&
+        /\briser\b/i.test(p.name) &&
+        Array.isArray(p.path) &&
+        p.path.length >= 2,
+    )
+    if (riser) {
+      const pts = (riser.path as Vec3[]).filter(isFiniteVec3)
+      if (pts.length >= 2) {
+        const topPt = pts[pts.length - 1]!
+        return { id: riser.id, pos: [Number(topPt[0]), Number(topPt[1]), Number(topPt[2])], isManifold: false }
+      }
+    }
+    return null
+  }
+
+  const resolveSupplyForSystem = (sys: 'cold-water' | 'hot-water'): ResolvedSupplySource | null => {
+    if (manifold && isFiniteVec3(manifold.position)) {
+      return {
+        id: manifold.id,
+        pos: [Number(manifold.position[0]), Number(manifold.position[1]), Number(manifold.position[2])],
+        isManifold: true,
+      }
+    }
+    const trunkOrRiser = findTrunkOrRiser(sys)
+    if (trunkOrRiser) return trunkOrRiser
+    if (waterHeater && isFiniteVec3(waterHeater.position)) {
+      return {
+        id: waterHeater.id,
+        pos: [Number(waterHeater.position[0]), 1.45, Number(waterHeater.position[2])],
+        isManifold: false,
+      }
+    }
+    if (lowerWaterHeater && isFiniteVec3(lowerWaterHeater.position)) {
+      const [rx, rz] = clampXZ(Number(lowerWaterHeater.position[0]), Number(lowerWaterHeater.position[2]), 0.15)
+      return {
+        id: lowerWaterHeater.id,
+        pos: [rx, supplyPlaneY, rz],
+        isManifold: false,
+      }
+    }
+    return null
+  }
+
+  const coldSupplySource = resolveSupplyForSystem('cold-water')
+  const hotSupplySource = resolveSupplyForSystem('hot-water')
+
+  // Find active Main DWV Soil/Vent Stack on level: prefer explicit `isMainVentStack`, then vertical >= 3" vent stack, then any `dwv-vent`
+  const isVerticalLargeStack = (p: SceneNodeLike): boolean => {
+    if (p.system !== 'dwv-vent' || !Array.isArray(p.path) || p.path.length < 2) return false
+    const nomIn = PIPE_NOMINAL_INCHES[p.nominalSize as PipeNominalSize] ?? 0
+    if (nomIn < 3) return false
+    const first = p.path[0]
+    const last = p.path[p.path.length - 1]
+    if (!isFiniteVec3(first) || !isFiniteVec3(last)) return false
+    const horiz = Math.hypot(Number(last[0]) - Number(first[0]), Number(last[2]) - Number(first[2]))
+    const vert = Math.abs(Number(last[1]) - Number(first[1]))
+    return horiz < 0.25 && vert > 1.0
+  }
+  const mainStack =
+    levelPipes.find((p) => p.isMainVentStack === true && Array.isArray(p.path) && p.path.length >= 2) ??
+    levelPipes.find(isVerticalLargeStack) ??
+    levelPipes.find((p) => p.system === 'dwv-vent' && Array.isArray(p.path) && p.path.length >= 2) ??
+    null
+  const stackPt: readonly [number, number] | null =
+    mainStack && Array.isArray(mainStack.path) && isFiniteVec3(mainStack.path[0])
+      ? [Number((mainStack.path as Vec3[])[0]![0]), Number((mainStack.path as Vec3[])[0]![2])]
+      : null
+
+  return {
+    levelId,
+    occupancy,
+    supplyMaterial,
+    dwvMaterial,
+    foundationType,
+    supplyPlaneY,
+    subFloorElevationM,
+    levelPipes,
+    walls,
+    wallById,
+    rooms,
+    indoorRooms,
+    bounds,
+    levelH,
+    obstacles,
+    cavityContext,
+    maxRoofYAt,
+    bones: extractBonesPlumbingContext(nodes, levelId),
+    wetWallFitRule: getIpcRuleById('irc-r602-6-wet-wall-fit'),
+    dryerVentRule: getIpcRuleById('irc-m1502-4-dryer-vent'),
+    dryerVentMaterialRule: getIpcRuleById('irc-m1502-4-1-dryer-vent-material'),
+    hitsOpeningXZ,
+    clampXZ,
+    coldSupplySource,
+    hotSupplySource,
+    mainStack,
+    stackPt,
+  }
+}
+
 /**
  * Deterministically connect a single newly placed or unconnected `plumbing:fixture` into the
- * active level's existing mechanical core (manifold / water heater) and main DWV stack:
+ * active level's existing mechanical core (manifold / trunk / water heater) and main DWV stack:
  * - Water Closet -> 1/2" Cold Supply + 3" sloped DWV drain + 2" re-vent (never hot water)
  * - Lavatory / Kitchen Sink / Tub / Shower / Washer / Bidet -> Cold + Hot + DWV drain + re-vent
  * - Dishwasher -> Hot-only supply + indirect DWV drain + re-vent
@@ -3176,6 +3718,7 @@ export function planConnectSingleFixture(
     dwvMaterial?: 'pvc-dwv' | 'abs-dwv' | 'cast-iron'
     foundationType?: FoundationType
     existingPipeIds?: ReadonlySet<string>
+    _precompiled?: PrecompiledLevelRoutingContext
   } = {},
 ): SingleFixtureConnectResult {
   const levelId = options.levelId ?? null
@@ -3183,99 +3726,37 @@ export function planConnectSingleFixture(
   const occupancy = options.occupancy ?? 'residential'
   const flushType: 'flush-tank' | 'flushometer' = occupancy === 'commercial' ? 'flushometer' : 'flush-tank'
 
-  // Infer existing level supply/DWV materials and foundation plane when omitted
-  const levelPipes = Object.values(nodes).filter(
-    (n) => n.type === 'plumbing:pipe-run' && belongsToLevel(nodes, n, levelId),
-  )
-  const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
-  const sampleDwv = levelPipes.find((p) => p.system === 'dwv-drain' || p.system === 'dwv-vent')
-  const supplyMaterial: 'pex-a' | 'pex-b' | 'copper-l' | 'cpvc' =
-    options.supplyMaterial ??
-    (sampleSupply &&
-    (sampleSupply.material === 'pex-a' ||
-      sampleSupply.material === 'pex-b' ||
-      sampleSupply.material === 'copper-l' ||
-      sampleSupply.material === 'cpvc')
-      ? sampleSupply.material
-      : 'pex-a')
-  const dwvMaterial: 'pvc-dwv' | 'abs-dwv' | 'cast-iron' =
-    options.dwvMaterial ??
-    (sampleDwv &&
-    (sampleDwv.material === 'pvc-dwv' || sampleDwv.material === 'abs-dwv' || sampleDwv.material === 'cast-iron')
-      ? sampleDwv.material
-      : 'pvc-dwv')
+  const ctx =
+    options._precompiled ??
+    buildLevelRoutingContext(nodes, levelId, occupancy, {
+      ...(options.supplyMaterial ? { supplyMaterial: options.supplyMaterial } : {}),
+      ...(options.dwvMaterial ? { dwvMaterial: options.dwvMaterial } : {}),
+      ...(options.foundationType ? { foundationType: options.foundationType } : {}),
+    })
 
-  const walls = extractWallSegments(nodes, levelId)
-  const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
-  const rooms = extractRoomPolygons(nodes, levelId, occupancy)
-  const bounds = sceneBounds(walls, rooms)
-  const levelH = resolveLevelHeightM(nodes, levelId)
-  const anatomy = compileBuildingAnatomy(nodes)
-
-  // Detect foundation style from existing supply elevation if not explicitly passed
-  const sampleSupplyY =
-    Array.isArray(sampleSupply?.path) && sampleSupply.path.length >= 2
-      ? Number((sampleSupply.path[Math.floor(sampleSupply.path.length / 2)] as Vec3 | undefined)?.[1] ?? -0.16)
-      : null
-  const foundationType: FoundationType =
-    options.foundationType ?? (sampleSupplyY !== null && sampleSupplyY > 1.2 ? 'slab' : 'crawlspace')
-  const supplyPlaneY = foundationType === 'slab' ? levelH - 0.25 : -0.16
-  const subFloorElevationM = foundationType === 'slab' ? -0.35 : -0.24
-
-  const legalCavityGraph =
-    walls.length > 0
-      ? compileLegalCavityGraph(anatomy, levelId, { roofClearanceM: 0.1, subFloorElevationM })
-      : undefined
-  const occupancyGrid = anatomy.createOccupancyGrid(levelId, { forTrade: 'plumbing' })
-  const obstacles = mapOccupancyObstaclesToPlumbing(occupancyGrid.obstacles)
-  const cavityContext: PlumbingCavityContext = {
-    nodes,
-    levelId,
-    anatomy,
-    ...(legalCavityGraph ? { graph: legalCavityGraph } : {}),
-    occupancy: occupancyGrid,
-  }
-  const maxRoofYAt = anatomy.getRoofShell(levelId, {
-    wallBounds: bounds,
-    fallbackPitchRiseOver12: 6,
-    clampOverhangToEave: true,
-  }).roofEnvelopeY
-
-  // Find active water supply source (PEX/Copper manifold -> Water Heater -> Cold/Hot Riser)
-  const manifold = Object.values(nodes).find(
-    (n) =>
-      n.type === 'plumbing:manifold' &&
-      n.manifoldKind !== 'gas-csst' &&
-      belongsToLevel(nodes, n, levelId) &&
-      Array.isArray(n.position) &&
-      n.position.length >= 3,
-  )
-  const waterHeater = Object.values(nodes).find(
-    (n) =>
-      n.type === 'plumbing:equipment' &&
-      typeof n.equipmentKind === 'string' &&
-      n.equipmentKind.startsWith('water-heater-') &&
-      belongsToLevel(nodes, n, levelId) &&
-      Array.isArray(n.position) &&
-      n.position.length >= 3,
-  )
-  const supplySourceNode = manifold ?? waterHeater ?? null
-  const supplySourcePos: Vec3 | null = supplySourceNode
-    ? [
-        Number((supplySourceNode.position as Vec3)[0]),
-        manifold ? Number((supplySourceNode.position as Vec3)[1]) : 1.45,
-        Number((supplySourceNode.position as Vec3)[2]),
-      ]
-    : null
-
-  // Find active Main DWV Soil/Vent Stack on level
-  const mainStack =
-    levelPipes.find((p) => p.isMainVentStack === true && Array.isArray(p.path) && p.path.length >= 2) ??
-    levelPipes.find((p) => p.system === 'dwv-vent' && Array.isArray(p.path) && p.path.length >= 2) ??
-    null
-  const stackPt: readonly [number, number] | null = mainStack
-    ? [Number((mainStack.path as Vec3[])[0]![0]), Number((mainStack.path as Vec3[])[0]![2])]
-    : null
+  const {
+    supplyMaterial,
+    dwvMaterial,
+    foundationType,
+    supplyPlaneY,
+    subFloorElevationM,
+    levelPipes,
+    walls,
+    wallById,
+    bounds,
+    levelH,
+    obstacles,
+    cavityContext,
+    maxRoofYAt,
+    bones,
+    wetWallFitRule,
+    hitsOpeningXZ,
+    clampXZ,
+    coldSupplySource,
+    hotSupplySource,
+    mainStack,
+    stackPt,
+  } = ctx
 
   const alreadyHasSystem = (sys: PlumbingSystem): boolean =>
     levelPipes.some(
@@ -3291,23 +3772,9 @@ export function planConnectSingleFixture(
     return id
   }
 
-  const clampXZ = (x: number, z: number): [number, number] => {
-    if (walls.length === 0) return [round2(x), round2(z)]
-    const minX = bounds.minX + 0.08
-    const maxX = bounds.maxX - 0.08
-    const minZ = bounds.minZ + 0.08
-    const maxZ = bounds.maxZ - 0.08
-    return [
-      round2(minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : bounds.cx),
-      round2(minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, z)) : bounds.cz),
-    ]
-  }
-
   const pipeRuns: PlannedPipeRunSpec[] = []
   const connectedSystems: PlumbingSystem[] = []
   const spec = FIXTURE_SPECS[fixture.fixtureKind]
-  const bones = extractBonesPlumbingContext(nodes, levelId)
-  const wetWallFitRule = getIpcRuleById('irc-r602-6-wet-wall-fit')
   const hostWall = fixture.wallId ? wallById.get(fixture.wallId) : nearestWallToPoint(fixture.position[0], fixture.position[2], walls)?.wall
   const canFitWall = (pipeSize: PipeNominalSize): boolean => {
     if (!hostWall) return false
@@ -3323,7 +3790,7 @@ export function planConnectSingleFixture(
   }
 
   // 1. Cold Water Supply
-  if (supplySourcePos && supplySourceNode && fixture.supplySize && fixture.wsfuCold > 0 && !alreadyHasSystem('cold-water')) {
+  if (coldSupplySource && fixture.supplySize && fixture.wsfuCold > 0 && !alreadyHasSystem('cold-water')) {
     const coldSized = sizeSupplyPipe({
       wsfu: fixture.wsfuCold,
       material: supplyMaterial,
@@ -3333,8 +3800,12 @@ export function planConnectSingleFixture(
     })
     const rawTarget = getFixtureSupplyPoint(fixture, 'cold')
     const [tx, tz] = fixture.fixtureKind === 'hose-bibb' ? [rawTarget[0], rawTarget[2]] : clampXZ(rawTarget[0], rawTarget[2])
+    const fromPt: Vec3 =
+      coldSupplySource.spine && coldSupplySource.spine.length >= 2
+        ? nearestPointOnPipeSpine(coldSupplySource.spine, tx, tz, supplyPlaneY)
+        : [coldSupplySource.pos[0] + 0.08, coldSupplySource.pos[1], coldSupplySource.pos[2]]
     const route = routePressurizedPipeRun({
-      from: [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]],
+      from: fromPt,
       to: [tx, rawTarget[1], tz],
       routingPlaneY: supplyPlaneY,
       nominalSize: coldSized.size,
@@ -3347,7 +3818,7 @@ export function planConnectSingleFixture(
     })
     pipeRuns.push({
       id: nextPipeId(),
-      name: `${coldSized.size} Cold Supply (${fixture.name})`,
+      name: `${coldSized.size} Cold ${coldSupplySource.spine ? 'Branch' : 'Supply'} (${fixture.name})`,
       system: 'cold-water',
       material: supplyMaterial,
       nominalSize: coldSized.size,
@@ -3356,7 +3827,7 @@ export function planConnectSingleFixture(
       dfuLoad: 0,
       wsfuLoad: fixture.wsfuCold,
       gasBtuh: 0,
-      sourceNodeId: supplySourceNode.id,
+      sourceNodeId: coldSupplySource.id,
       targetNodeId: fixture.id,
       hasCleanout: false,
       hasSedimentTrap: false,
@@ -3368,7 +3839,7 @@ export function planConnectSingleFixture(
   }
 
   // 2. Hot Water Supply
-  if (supplySourcePos && supplySourceNode && fixture.supplySize && fixture.wsfuHot > 0 && !alreadyHasSystem('hot-water')) {
+  if (hotSupplySource && fixture.supplySize && fixture.wsfuHot > 0 && !alreadyHasSystem('hot-water')) {
     const hotSized = sizeSupplyPipe({
       wsfu: fixture.wsfuHot,
       material: supplyMaterial,
@@ -3377,9 +3848,13 @@ export function planConnectSingleFixture(
       flushType,
     })
     const rawTarget = getFixtureSupplyPoint(fixture, 'hot')
-    const [tx, tz] = clampXZ(rawTarget[0], rawTarget[2])
+    const [tx, tz] = fixture.fixtureKind === 'hose-bibb' ? [rawTarget[0], rawTarget[2]] : clampXZ(rawTarget[0], rawTarget[2])
+    const fromPt: Vec3 =
+      hotSupplySource.spine && hotSupplySource.spine.length >= 2
+        ? nearestPointOnPipeSpine(hotSupplySource.spine, tx, tz, supplyPlaneY + 0.04)
+        : [hotSupplySource.pos[0] - 0.08, hotSupplySource.pos[1], hotSupplySource.pos[2]]
     const route = routePressurizedPipeRun({
-      from: [supplySourcePos[0] - 0.08, supplySourcePos[1], supplySourcePos[2]],
+      from: fromPt,
       to: [tx, rawTarget[1], tz],
       routingPlaneY: supplyPlaneY + 0.04,
       nominalSize: hotSized.size,
@@ -3392,7 +3867,7 @@ export function planConnectSingleFixture(
     })
     pipeRuns.push({
       id: nextPipeId(),
-      name: `${hotSized.size} Hot Supply (${fixture.name})`,
+      name: `${hotSized.size} Hot ${hotSupplySource.spine ? 'Branch' : 'Supply'} (${fixture.name})`,
       system: 'hot-water',
       material: supplyMaterial,
       nominalSize: hotSized.size,
@@ -3401,7 +3876,7 @@ export function planConnectSingleFixture(
       dfuLoad: 0,
       wsfuLoad: fixture.wsfuHot,
       gasBtuh: 0,
-      sourceNodeId: supplySourceNode.id,
+      sourceNodeId: hotSupplySource.id,
       targetNodeId: fixture.id,
       hasCleanout: false,
       hasSedimentTrap: false,
@@ -3457,8 +3932,15 @@ export function planConnectSingleFixture(
   }
 
   if (stackPt && mainStack && fixture.ventSize && !alreadyHasSystem('dwv-vent')) {
+    const ventOrigin = resolveVentOriginForFixture(
+      fixture.position,
+      fixture.wallId,
+      wallById,
+      walls,
+      hitsOpeningXZ,
+    )
     const ventRoute = routeVentRun({
-      from: fixture.position,
+      from: ventOrigin,
       stackPoint: stackPt,
       floodRimHeightM: spec.floodRimHeightM,
       ceilingHeightM: levelH,
@@ -3496,7 +3978,7 @@ export function planConnectSingleFixture(
   return {
     pipeRuns,
     connectedSystems,
-    hasSupplySource: Boolean(supplySourceNode),
+    hasSupplySource: Boolean(coldSupplySource || hotSupplySource),
     hasDwvStack: Boolean(mainStack),
   }
 }
@@ -3524,17 +4006,25 @@ export function planSyncPlumbingFixtures(
   const levelId = options.levelId ?? null
   const codeEdition = options.codeEdition ?? 'IPC-2021'
   const occupancy = options.occupancy ?? 'residential'
-  const supplyMaterial = options.supplyMaterial ?? 'pex-a'
-  const dwvMaterial = options.dwvMaterial ?? 'pvc-dwv'
-  const foundationType = options.foundationType
 
+  const isGroundStory = isGroundOrLowestWalledLevel(nodes, levelId)
+  const lowerWalledLevelIds = !isGroundStory ? getLowerWalledLevelIds(nodes, levelId) : []
   const hasSupplyCore = Object.values(nodes).some(
     (n) =>
-      belongsToLevel(nodes, n, levelId) &&
-      ((n.type === 'plumbing:manifold' && n.manifoldKind !== 'gas-csst') ||
-        (n.type === 'plumbing:equipment' &&
-          typeof n.equipmentKind === 'string' &&
-          n.equipmentKind.startsWith('water-heater-'))),
+      (belongsToLevel(nodes, n, levelId) &&
+        ((n.type === 'plumbing:manifold' && n.manifoldKind !== 'gas-csst') ||
+          (n.type === 'plumbing:equipment' &&
+            typeof n.equipmentKind === 'string' &&
+            n.equipmentKind.startsWith('water-heater-')) ||
+          (n.type === 'plumbing:pipe-run' &&
+            (n.system === 'cold-water' || n.system === 'hot-water') &&
+            typeof n.name === 'string' &&
+            /\b(?:trunk|riser)\b/i.test(n.name)))) ||
+      (!isGroundStory &&
+        n.type === 'plumbing:equipment' &&
+        typeof n.equipmentKind === 'string' &&
+        n.equipmentKind.startsWith('water-heater-') &&
+        lowerWalledLevelIds.some((lid) => belongsToLevel(nodes, n, lid))),
   )
   const hasStack = Object.values(nodes).some(
     (n) =>
@@ -3555,23 +4045,51 @@ export function planSyncPlumbingFixtures(
     }
   }
 
-  const walls = extractWallSegments(nodes, levelId)
-  const wallById = new Map<string, WallSegment2D>(walls.map((w) => [w.id, w]))
-  const rooms = extractRoomPolygons(nodes, levelId, occupancy)
-  const bounds = sceneBounds(walls, rooms)
-  const indoorRooms = rooms.filter((r) => r.category !== 'exterior')
+  // Compile building anatomy, cavity graph, occupancy grid, materials, and supply/stack anchors ONCE for the entire sync pass
+  const ctx = buildLevelRoutingContext(nodes, levelId, occupancy, {
+    ...(options.supplyMaterial ? { supplyMaterial: options.supplyMaterial } : {}),
+    ...(options.dwvMaterial ? { dwvMaterial: options.dwvMaterial } : {}),
+    ...(options.foundationType ? { foundationType: options.foundationType } : {}),
+  })
+  const {
+    supplyMaterial,
+    dwvMaterial,
+    foundationType,
+    supplyPlaneY,
+    levelPipes,
+    walls,
+    wallById,
+    indoorRooms,
+    bounds,
+    obstacles,
+    cavityContext,
+    maxRoofYAt,
+    dryerVentRule,
+    dryerVentMaterialRule,
+    clampXZ,
+    coldSupplySource,
+  } = ctx
 
   const existingPlumbingFixtures = Object.values(nodes).filter(
     (n) => n.type === 'plumbing:fixture' && belongsToLevel(nodes, n, levelId),
   )
   const linkedSourceIds = new Set<string>()
+  const existingDryerVentSourceIds = new Set<string>()
   for (const n of Object.values(nodes)) {
     if (!belongsToLevel(nodes, n, levelId)) continue
     if (typeof n.furnishingSourceId === 'string' && n.furnishingSourceId) {
       linkedSourceIds.add(n.furnishingSourceId)
     }
-    if (n.type === 'plumbing:pipe-run' && typeof n.targetNodeId === 'string') {
-      linkedSourceIds.add(n.targetNodeId)
+    if (n.type === 'plumbing:pipe-run') {
+      if (typeof n.targetNodeId === 'string' && n.targetNodeId) {
+        linkedSourceIds.add(n.targetNodeId)
+      }
+      if (typeof n.sourceNodeId === 'string' && n.sourceNodeId) {
+        linkedSourceIds.add(n.sourceNodeId)
+        if (n.system === 'dryer-vent') {
+          existingDryerVentSourceIds.add(n.sourceNodeId)
+        }
+      }
     }
   }
 
@@ -3587,66 +4105,100 @@ export function planSyncPlumbingFixtures(
   const newFixtures: PlannedFixtureSpec[] = []
   const newIceMakers: Array<{ sourceId: string; name: string; pos: Vec3; wsfuCold: number }> = []
   const newGasTargets: Array<{ sourceId: string; name: string; pos: Vec3; btuh: number }> = []
-  let newlyLinkedFurnishings = 0
+  const newDryers: Array<{ sourceId: string; name: string; pos: Vec3 }> = []
+  const linkedInThisSync = new Set<string>()
 
   for (const n of Object.values(nodes)) {
     if (!belongsToLevel(nodes, n, levelId) || linkedSourceIds.has(n.id)) continue
     const role = inferCatalogOrFurnishingPlumbingRole(n)
     if (!role) continue
-    if (!Array.isArray(n.position) || n.position.length < 3) continue
-    const rawPx = Number(n.position[0])
-    const rawPz = Number(n.position[2])
-    if (!Number.isFinite(rawPx) || !Number.isFinite(rawPz)) continue
-
-    const room = indoorRooms.find((r) => pointInPolygon2D(rawPx, rawPz, r.polygon))
+    if (!isFiniteVec3(n.position)) continue
+    let rawPx = Number(n.position[0])
+    let rawPz = Number(n.position[2])
     const hostWall = typeof n.parentId === 'string' ? wallById.get(n.parentId) : undefined
-    const nearWall = hostWall
-      ? { wall: hostWall, t: 0.5, point: [rawPx, rawPz] as const, distanceM: 0 }
-      : nearestWallToPoint(rawPx, rawPz, walls)
-    const rot =
-      typeof n.rotation === 'number' && Number.isFinite(n.rotation)
-        ? n.rotation
-        : nearWall && room
-          ? yawFacingRoom(nearWall.wall, room.centroid)
-          : 0
-    const roomName = room?.name ?? 'Main'
-
-    if (role.role === 'ice-maker') {
-      const [ix, iz] = rotateLocal2D(rawPx, rawPz, 0, -0.24, rot)
-      newIceMakers.push({
-        sourceId: n.id,
-        name: role.sku ? `${roomName} Refrigerator Ice Maker [${role.sku}]` : `${roomName} Refrigerator Ice Maker`,
-        pos: [ix, 0.45, iz],
-        wsfuCold: role.wsfuCold,
-      })
-      newlyLinkedFurnishings += 1
+    if (hostWall) {
+      const uClamped = Math.max(0.05, Math.min(hostWall.lengthM - 0.05, rawPx))
+      const localZ = Math.max(-0.5, Math.min(0.5, rawPz))
+      rawPx = hostWall.start[0] + hostWall.ux * uClamped + hostWall.nx * localZ
+      rawPz = hostWall.start[1] + hostWall.uz * uClamped + hostWall.nz * localZ
+      if (walls.length > 0) {
+        const [clampedX, clampedZ] = clampXZ(rawPx, rawPz, 0.15)
+        rawPx = clampedX
+        rawPz = clampedZ
+      }
+    } else if (
+      walls.length > 0 &&
+      (rawPx < bounds.minX - 0.15 ||
+        rawPx > bounds.maxX + 0.15 ||
+        rawPz < bounds.minZ - 0.15 ||
+        rawPz > bounds.maxZ + 0.15)
+    ) {
       continue
     }
 
-    if (role.role === 'gas-appliance' || (role.role === 'dryer' && role.isGas)) {
-      const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
-      newGasTargets.push({
+    const nearWall = hostWall
+      ? { wall: hostWall, t: 0.5, point: [rawPx, rawPz] as const, distanceM: 0 }
+      : nearestWallToPoint(rawPx, rawPz, walls)
+    const room = resolveIndoorRoomForPoint(rawPx, rawPz, indoorRooms, nearWall)
+    const rot =
+      typeof n.rotation === 'number' && Number.isFinite(n.rotation)
+        ? n.rotation
+        : Array.isArray(n.rotation) && n.rotation.length >= 2 && Number.isFinite(Number(n.rotation[1]))
+          ? Number(n.rotation[1])
+          : nearWall && room
+            ? yawFacingRoom(nearWall.wall, room.centroid)
+            : 0
+    const roomName = room?.name ?? (typeof n.roomName === 'string' && n.roomName.trim() ? n.roomName.trim() : 'Main')
+
+    if (role.role === 'ice-maker') {
+      const [ix, iz] = rotateLocal2D(rawPx, rawPz, 0, -0.24, rot)
+      const [cx, cz] = walls.length > 0 ? clampXZ(ix, iz, 0.08) : [ix, iz]
+      newIceMakers.push({
         sourceId: n.id,
-        name: role.role === 'gas-appliance' ? `${roomName} ${role.label}` : `${roomName} Gas Dryer`,
-        pos: [gx, 0.45, gz],
-        btuh: role.role === 'gas-appliance' ? role.btuh : 22000,
+        name: role.sku ? `${roomName} Refrigerator Ice Maker [${role.sku}]` : `${roomName} Refrigerator Ice Maker`,
+        pos: [cx, 0.45, cz],
+        wsfuCold: role.wsfuCold,
       })
-      newlyLinkedFurnishings += 1
+      continue
+    }
+
+    if (role.role === 'gas-appliance') {
+      if (options.includeFuelGas !== false) {
+        const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
+        const [cx, cz] = walls.length > 0 ? clampXZ(gx, gz, 0.08) : [gx, gz]
+        newGasTargets.push({
+          sourceId: n.id,
+          name: role.sku ? `${roomName} ${role.label} [${role.sku}]` : `${roomName} ${role.label}`,
+          pos: [cx, 0.45, cz],
+          btuh: role.btuh,
+        })
+      }
+      continue
+    }
+
+    if (role.role === 'dryer') {
+      if (options.includeDryerVent !== false && !existingDryerVentSourceIds.has(n.id)) {
+        const [dx, dz] = walls.length > 0 ? clampXZ(rawPx, rawPz, 0.08) : [round2(rawPx), round2(rawPz)]
+        newDryers.push({
+          sourceId: n.id,
+          name: role.sku ? `${role.label} [${role.sku}]` : role.label,
+          pos: [dx, 0.35, dz],
+        })
+      }
+      if (role.isGas && options.includeFuelGas !== false) {
+        const [gx, gz] = rotateLocal2D(rawPx, rawPz, 0, -0.22, rot)
+        const [cx, cz] = walls.length > 0 ? clampXZ(gx, gz, 0.08) : [gx, gz]
+        newGasTargets.push({
+          sourceId: n.id,
+          name: role.sku ? `${roomName} Gas Dryer [${role.sku}]` : `${roomName} Gas Dryer`,
+          pos: [cx, 0.45, cz],
+          btuh: 22000,
+        })
+      }
       continue
     }
 
     if (role.role !== 'fixture') continue
-
-    // Skip if an existing same-kind plumbing:fixture already sits at this exact spot
-    const alreadyCovered = [...existingPlumbingFixtures, ...newFixtures].some((ef) => {
-      const ePos = ef.position as Vec3 | undefined
-      return (
-        ef.fixtureKind === role.fixtureKind &&
-        Array.isArray(ePos) &&
-        Math.hypot(Number(ePos[0]) - rawPx, Number(ePos[2]) - rawPz) < 0.6
-      )
-    })
-    if (alreadyCovered) continue
 
     const spec = FIXTURE_SPECS[role.fixtureKind]
     const wsfu = getFixtureWsfu(role.fixtureKind, occupancy)
@@ -3659,9 +4211,22 @@ export function planSyncPlumbingFixtures(
           ]
         : [{ lx: 0, suffix: '' }]
 
-    newlyLinkedFurnishings += 1
+    // Deduplicate double-basin vanities per basin (< 0.22 m) so a single existing basin doesn't mask the second basin.
+    const dedupRadiusM = role.basins === 2 ? 0.22 : 0.6
+    let addedForNode = false
     for (const off of offsets) {
       const [fx, fz] = off.lx === 0 ? [round2(rawPx), round2(rawPz)] : rotateLocal2D(rawPx, rawPz, off.lx, 0, rot)
+      const checkX = role.basins === 2 ? fx : rawPx
+      const checkZ = role.basins === 2 ? fz : rawPz
+      const basinCovered = [...existingPlumbingFixtures, ...newFixtures].some((ef) => {
+        const ePos = ef.position as Vec3 | undefined
+        return (
+          ef.fixtureKind === role.fixtureKind &&
+          isFiniteVec3(ePos) &&
+          Math.hypot(Number(ePos[0]) - checkX, Number(ePos[2]) - checkZ) < dedupRadiusM
+        )
+      })
+      if (basinCovered) continue
       newFixtures.push({
         id: nextFixId(),
         name: `${roomName} ${spec.label}${off.suffix}${skuTag}`,
@@ -3685,6 +4250,10 @@ export function planSyncPlumbingFixtures(
         ...(role.sku ? { catalogSku: role.sku } : {}),
         roughInOnly: true,
       })
+      addedForNode = true
+    }
+    if (addedForNode) {
+      linkedInThisSync.add(n.id)
     }
   }
 
@@ -3710,10 +4279,11 @@ export function planSyncPlumbingFixtures(
   > = [
     ...newFixtures,
     ...existingPlumbingFixtures.map((ef) => {
-      const kind = (ef.fixtureKind as FixtureKind) || 'lavatory'
+      const rawKind = typeof ef.fixtureKind === 'string' ? ef.fixtureKind : ''
+      const kind: FixtureKind = rawKind in FIXTURE_SPECS ? (rawKind as FixtureKind) : 'lavatory'
       const spec = FIXTURE_SPECS[kind]
       const wsfu = getFixtureWsfu(kind, occupancy)
-      const pos = Array.isArray(ef.position) && ef.position.length >= 3
+      const pos = isFiniteVec3(ef.position)
         ? ([Number(ef.position[0]), Number(ef.position[1]), Number(ef.position[2])] as Vec3)
         : ([bounds.cx, spec.roughInHeightM, bounds.cz] as Vec3)
       return {
@@ -3740,8 +4310,9 @@ export function planSyncPlumbingFixtures(
       occupancy,
       supplyMaterial,
       dwvMaterial,
-      ...(foundationType ? { foundationType } : {}),
+      foundationType,
       existingPipeIds: usedIds,
+      _precompiled: ctx,
     })
     if (conn.pipeRuns.length > 0) {
       connectedFixtures += 1
@@ -3752,42 +4323,8 @@ export function planSyncPlumbingFixtures(
     }
   }
 
-  // Also route cold-water ice-maker lines for newly placed refrigerators & fuel-gas lines for newly placed gas ranges
-  if (newIceMakers.length > 0 || newGasTargets.length > 0) {
-    const levelH = resolveLevelHeightM(nodes, levelId)
-    const anatomy = compileBuildingAnatomy(nodes)
-    const levelPipes = Object.values(nodes).filter(
-      (n) => n.type === 'plumbing:pipe-run' && belongsToLevel(nodes, n, levelId),
-    )
-    const sampleSupply = levelPipes.find((p) => p.system === 'cold-water' || p.system === 'hot-water')
-    const sampleSupplyY =
-      Array.isArray(sampleSupply?.path) && sampleSupply.path.length >= 2
-        ? Number((sampleSupply.path[Math.floor(sampleSupply.path.length / 2)] as Vec3 | undefined)?.[1] ?? -0.16)
-        : null
-    const resolvedFound: FoundationType =
-      foundationType ?? (sampleSupplyY !== null && sampleSupplyY > 1.2 ? 'slab' : 'crawlspace')
-    const supplyPlaneY = resolvedFound === 'slab' ? levelH - 0.25 : -0.16
-    const legalCavityGraph =
-      walls.length > 0
-        ? compileLegalCavityGraph(anatomy, levelId, {
-            roofClearanceM: 0.1,
-            subFloorElevationM: resolvedFound === 'slab' ? -0.35 : -0.24,
-          })
-        : undefined
-    const occupancyGrid = anatomy.createOccupancyGrid(levelId, { forTrade: 'plumbing' })
-    const obstacles = mapOccupancyObstaclesToPlumbing(occupancyGrid.obstacles)
-    const cavityContext: PlumbingCavityContext = {
-      nodes,
-      levelId,
-      anatomy,
-      ...(legalCavityGraph ? { graph: legalCavityGraph } : {}),
-      occupancy: occupancyGrid,
-    }
-    const maxRoofYAt = anatomy.getRoofShell(levelId, {
-      wallBounds: bounds,
-      fallbackPitchRiseOver12: 6,
-      clampOverhangToEave: true,
-    }).roofEnvelopeY
+  // Also route cold-water ice-maker lines, fuel-gas lines, and 4" rigid aluminum dryer vents using the precompiled context
+  if (newIceMakers.length > 0 || newGasTargets.length > 0 || newDryers.length > 0) {
     let auxSeq = 1
     const nextAuxPipeId = () => {
       while (usedIds.has(`plumbpipe_sync_${auxSeq}`)) auxSeq += 1
@@ -3796,30 +4333,12 @@ export function planSyncPlumbingFixtures(
       return id
     }
 
-    const supplySourceNode =
-      Object.values(nodes).find(
-        (n) =>
-          n.type === 'plumbing:manifold' &&
-          n.manifoldKind !== 'gas-csst' &&
-          belongsToLevel(nodes, n, levelId) &&
-          Array.isArray(n.position),
-      ) ??
-      Object.values(nodes).find(
-        (n) =>
-          n.type === 'plumbing:equipment' &&
-          typeof n.equipmentKind === 'string' &&
-          n.equipmentKind.startsWith('water-heater-') &&
-          belongsToLevel(nodes, n, levelId) &&
-          Array.isArray(n.position),
-      )
-    if (supplySourceNode && Array.isArray(supplySourceNode.position)) {
-      const sPos = supplySourceNode.position as Vec3
-      const origin: Vec3 = [
-        Number(sPos[0]) + 0.08,
-        supplySourceNode.type === 'plumbing:manifold' ? Number(sPos[1]) : 1.45,
-        Number(sPos[2]),
-      ]
+    if (coldSupplySource) {
       for (const fridge of newIceMakers) {
+        const origin: Vec3 =
+          coldSupplySource.spine && coldSupplySource.spine.length >= 2
+            ? nearestPointOnPipeSpine(coldSupplySource.spine, fridge.pos[0], fridge.pos[2], supplyPlaneY)
+            : [coldSupplySource.pos[0] + 0.08, coldSupplySource.pos[1], coldSupplySource.pos[2]]
         const route = routePressurizedPipeRun({
           from: origin,
           to: fridge.pos,
@@ -3843,7 +4362,7 @@ export function planSyncPlumbingFixtures(
           dfuLoad: 0,
           wsfuLoad: fridge.wsfuCold,
           gasBtuh: 0,
-          sourceNodeId: supplySourceNode.id,
+          sourceNodeId: coldSupplySource.id,
           targetNodeId: fridge.sourceId,
           hasCleanout: false,
           hasSedimentTrap: false,
@@ -3851,6 +4370,7 @@ export function planSyncPlumbingFixtures(
           isHorizontalSanTee: false,
           isMainVentStack: false,
         })
+        linkedInThisSync.add(fridge.sourceId)
         connectedFixtures += 1
       }
     }
@@ -3860,13 +4380,13 @@ export function planSyncPlumbingFixtures(
         n.type === 'plumbing:equipment' &&
         n.equipmentKind === 'gas-meter' &&
         belongsToLevel(nodes, n, levelId) &&
-        Array.isArray(n.position),
+        isFiniteVec3(n.position),
     )
-    if (gasMeter && Array.isArray(gasMeter.position)) {
+    if (gasMeter && isFiniteVec3(gasMeter.position)) {
       const gPos = gasMeter.position as Vec3
       for (const target of newGasTargets) {
         const prelim = sizeFuelGasPipe({ totalBtuh: target.btuh, longestRunFt: 40, material: 'black-iron' })
-        const gasRoute = routePressurizedPipeRun({
+        let gasRoute = routePressurizedPipeRun({
           from: [Number(gPos[0]), Number(gPos[1]), Number(gPos[2])],
           to: target.pos,
           routingPlaneY: supplyPlaneY - 0.06,
@@ -3883,6 +4403,20 @@ export function planSyncPlumbingFixtures(
           longestRunFt: Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt, gasRoute.lengthFt),
           material: 'black-iron',
         })
+        if (sized.recommendedSize !== prelim.recommendedSize) {
+          gasRoute = routePressurizedPipeRun({
+            from: [Number(gPos[0]), Number(gPos[1]), Number(gPos[2])],
+            to: target.pos,
+            routingPlaneY: supplyPlaneY - 0.06,
+            nominalSize: sized.recommendedSize,
+            material: 'black-iron',
+            euclideanInCavity: false,
+            obstacles,
+            buildingBounds: bounds,
+            maxRoofYAt,
+            cavityContext,
+          })
+        }
         allPipeRuns.push({
           id: nextAuxPipeId(),
           name: `${sized.recommendedSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
@@ -3902,11 +4436,111 @@ export function planSyncPlumbingFixtures(
           isHorizontalSanTee: false,
           isMainVentStack: false,
         })
+        linkedInThisSync.add(target.sourceId)
         connectedFixtures += 1
+      }
+    }
+
+    if (newDryers.length > 0) {
+      const dryerMaterial: PipeMaterial =
+        (IPC_RULE_THRESHOLDS.dryerVentRequiredMaterials[0] as PipeMaterial | undefined) ?? 'rigid-aluminum'
+      for (const dryer of newDryers) {
+        const dryerOrigin: Vec3 = [dryer.pos[0], 0.35, dryer.pos[2]]
+        const exitCandidates: Array<{ distM: number; exitPt: Vec3 }> = (
+          [
+            { distM: Math.abs(dryerOrigin[0] - bounds.minX), exitPt: [round2(bounds.minX - 0.08), 0.35, dryerOrigin[2]] as Vec3 },
+            { distM: Math.abs(bounds.maxX - dryerOrigin[0]), exitPt: [round2(bounds.maxX + 0.08), 0.35, dryerOrigin[2]] as Vec3 },
+            { distM: Math.abs(bounds.maxZ - dryerOrigin[2]), exitPt: [dryerOrigin[0], 0.35, round2(bounds.maxZ + 0.08)] as Vec3 },
+            { distM: Math.abs(dryerOrigin[2] - bounds.minZ), exitPt: [dryerOrigin[0], 0.35, round2(bounds.minZ - 0.08)] as Vec3 },
+          ] satisfies Array<{ distM: number; exitPt: Vec3 }>
+        ).sort((a, b) => a.distM - b.distM)
+
+        let bestDryerRoute: {
+          path: Vec3[]
+          clashes: number
+          legal: boolean
+          effectiveLengthFt: number
+        } | null = null
+
+        for (const cand of exitCandidates) {
+          const route = routePressurizedPipeRun({
+            from: dryerOrigin,
+            to: cand.exitPt,
+            routingPlaneY: 0.35,
+            nominalSize: '4"',
+            material: dryerMaterial,
+            euclideanInCavity: false,
+            obstacles,
+            buildingBounds: bounds,
+            maxRoofYAt,
+            cavityContext,
+            allowedBands: ['under-sill', 'mid-wall', 'overhead-plenum'],
+          })
+          const { elbows90, elbows45 } = countPathElbows(route.path)
+          const check = checkDryerVentRun({ lengthFt: route.lengthFt, elbows90, elbows45 })
+          const declEval = evaluatePlacementCandidate(
+            [dryerVentRule, dryerVentMaterialRule],
+            {
+              id: dryer.sourceId,
+              kind: 'plumbing:pipe-run',
+              system: 'dryer-vent',
+              material: dryerMaterial,
+              pos: cand.exitPt,
+              effectiveLengthFt: check.effectiveLengthFt,
+            },
+            'placement',
+          )
+          const scored = {
+            path: route.path,
+            clashes: route.clashes.length,
+            legal: declEval.legal,
+            effectiveLengthFt: check.effectiveLengthFt,
+          }
+          if (
+            !bestDryerRoute ||
+            (scored.legal && !bestDryerRoute.legal) ||
+            (scored.legal === bestDryerRoute.legal && scored.clashes < bestDryerRoute.clashes) ||
+            (scored.legal === bestDryerRoute.legal &&
+              scored.clashes === bestDryerRoute.clashes &&
+              scored.effectiveLengthFt < bestDryerRoute.effectiveLengthFt)
+          ) {
+            bestDryerRoute = scored
+          }
+          if (scored.legal && scored.clashes === 0 && cand.distM === exitCandidates[0]!.distM) {
+            break
+          }
+        }
+
+        if (bestDryerRoute) {
+          allPipeRuns.push({
+            id: nextAuxPipeId(),
+            name: `4" Rigid Aluminum Dryer Vent (${dryer.name}, IRC M1502.4)`,
+            system: 'dryer-vent',
+            material: dryerMaterial,
+            nominalSize: '4"',
+            path: bestDryerRoute.path,
+            slopeInPerFt: 0,
+            dfuLoad: 0,
+            wsfuLoad: 0,
+            gasBtuh: 0,
+            sourceNodeId: dryer.sourceId,
+            hasCleanout: false,
+            hasSedimentTrap: false,
+            hasShutoffWithin6Ft: false,
+            isHorizontalSanTee: false,
+            isMainVentStack: false,
+          })
+          linkedInThisSync.add(dryer.sourceId)
+          connectedFixtures += 1
+        }
       }
     }
   }
 
+  // Silence unused variable lint if levelPipes isn't directly read after ctx destructuring
+  void levelPipes
+
+  const newlyLinkedFurnishings = linkedInThisSync.size
   return {
     fellBackToFullAutoPopulate: false,
     fixtures: newFixtures,

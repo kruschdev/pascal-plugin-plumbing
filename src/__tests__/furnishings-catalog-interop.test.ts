@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Box3 } from 'three'
+import { Box3, Mesh, MeshStandardMaterial } from 'three'
 import { plumbingAgentOperations } from '../agent-operations'
 import { buildEquipmentCad } from '../cad/equipment'
 import { buildFixtureCad } from '../cad/fixtures'
@@ -11,7 +11,13 @@ import {
   planPlumbingAutoPopulate,
 } from '../ipc/autopopulate'
 import { buildPlumbingBom } from '../ipc/pricing'
+import { extractWallSegments } from '../ipc/routing'
 import { buildPlumbingSchedule } from '../ipc/schedule'
+import {
+  PlumbingPipeRunNode,
+  buildPlumbingPipeRunGeometry,
+  plumbingPipeRunRenderDefinition,
+} from '../nodes/pipe-run'
 
 function makeFurnishedCraftsmanScene(): Record<string, Record<string, unknown>> {
   return {
@@ -581,5 +587,157 @@ describe('Furnishings & Real-World Catalog SKU Plumbing Interop', () => {
     expect(createdPipes.some((p) => p.system === 'cold-water' && p.targetNodeId === 'late_fridge')).toBe(true)
     expect(createdPipes.some((p) => p.system === 'hot-water' && p.targetNodeId === 'late_fridge')).toBe(false)
     expect(syncFridge.result.audit.errorCount).toBe(0)
+  })
+
+  test('conceals vertical risers and horizontal supply/vent chases inside wall cavities on slab-on-grade scenes', () => {
+    const scene = makeFurnishedCraftsmanScene()
+    // Standard raised-heel roof above 2.74 m walls (e.g., 12" energy heel / trusses at y = 3.15 m)
+    scene.roof_main = {
+      id: 'roof_main',
+      type: 'roof-segment',
+      parentId: 'level_1',
+      position: [0, 3.15, 0],
+      width: 11,
+      depth: 9,
+      roofHeight: 1.5,
+      roofType: 'gable',
+    }
+    const plan = planPlumbingAutoPopulate(scene as never, {
+      levelId: 'level_1',
+      codeEdition: 'IPC-2021',
+      occupancy: 'residential',
+      supplyTopology: 'manifold',
+      foundationType: 'slab',
+      supplyMaterial: 'pex-a',
+      dwvMaterial: 'abs-dwv',
+      waterHeaterKind: 'water-heater-tank-gas',
+      includeFuelGas: true,
+      includeDryerVent: true,
+      includeHotRecirc: true,
+    })
+
+    const walls = extractWallSegments(scene as never, 'level_1')
+    const distToNearestWall = (x: number, z: number): number => {
+      let best = Infinity
+      for (const w of walls) {
+        const dx = w.end[0] - w.start[0]
+        const dz = w.end[1] - w.start[1]
+        const len2 = dx * dx + dz * dz || 1
+        const t = Math.max(0, Math.min(1, ((x - w.start[0]) * dx + (z - w.start[1]) * dz) / len2))
+        const px = w.start[0] + t * dx
+        const pz = w.start[1] + t * dz
+        const d = Math.hypot(x - px, z - pz)
+        if (d < best) best = d
+      }
+      return best
+    }
+
+    // Every dry re-vent and overhead supply/gas vertical riser (> 0.30 m tall) must stay inside its backing wall cavity
+    let verticalWallRisers = 0
+    for (const run of plan.pipeRuns) {
+      if (run.system !== 'dwv-vent' && run.system !== 'cold-water' && run.system !== 'hot-water' && run.system !== 'fuel-gas') {
+        continue
+      }
+      if (/Header/.test(run.name)) continue
+      for (let i = 1; i < run.path.length; i++) {
+        const a = run.path[i - 1]!
+        const b = run.path[i]!
+        const horiz = Math.hypot(b[0] - a[0], b[2] - a[2])
+        const vert = Math.abs(b[1] - a[1])
+        if (horiz < 0.05 && vert > 0.35 && Math.max(a[1], b[1]) > 0.1) {
+          verticalWallRisers += 1
+          const d = distToNearestWall((a[0] + b[0]) / 2, (a[2] + b[2]) / 2)
+          expect(d).toBeLessThanOrEqual(0.16)
+        }
+        // Horizontal overhead runs (> 0.9 m) stay concealed inside wall height (< 2.74 m) and along wall centerlines
+        if (horiz > 0.9 && Math.min(a[1], b[1]) >= 2.0) {
+          expect(Math.max(a[1], b[1])).toBeLessThan(2.74)
+          const dMid = distToNearestWall((a[0] + b[0]) / 2, (a[2] + b[2]) / 2)
+          expect(dMid).toBeLessThanOrEqual(0.16)
+        }
+      }
+    }
+    expect(verticalWallRisers).toBeGreaterThanOrEqual(10)
+
+    // Still passes IPC / IFGC / IRC audit with 0 errors
+    const merged: Record<string, Record<string, unknown>> = { ...scene }
+    for (const eq of plan.equipment) merged[eq.id] = { ...eq, type: 'plumbing:equipment', parentId: 'level_1' }
+    for (const man of plan.manifolds) merged[man.id] = { ...man, type: 'plumbing:manifold', parentId: 'level_1' }
+    for (const fix of plan.fixtures) merged[fix.id] = { ...fix, type: 'plumbing:fixture', parentId: 'level_1' }
+    for (const run of plan.pipeRuns) merged[run.id] = { ...run, type: 'plumbing:pipe-run', parentId: 'level_1' }
+    const audit = auditScenePlumbing(merged as never, { codeEdition: 'IPC-2021' })
+    expect(audit.errorCount).toBe(0)
+  })
+
+  test('xraySubSlab renders below-grade DWV drains through opaque ground plane while leaving above-grade vents depth-tested', () => {
+    const baseDrain = PlumbingPipeRunNode.parse({
+      ...plumbingPipeRunRenderDefinition.defaults(),
+      id: 'plumbpipe_subslab_test',
+      name: '3" Main Building Drain',
+      system: 'dwv-drain',
+      material: 'abs-dwv',
+      nominalSize: '3"',
+      path: [
+        [0, -0.35, 0],
+        [4, -0.45, 0],
+      ],
+      xraySubSlab: false,
+    })
+    const xrayDrain = PlumbingPipeRunNode.parse({
+      ...baseDrain,
+      xraySubSlab: true,
+    })
+
+    // geometryKey must invalidate cached Three.js meshes when xraySubSlab toggles
+    const keyOff = plumbingPipeRunRenderDefinition.geometryKey!(baseDrain)
+    const keyOn = plumbingPipeRunRenderDefinition.geometryKey!(xrayDrain)
+    expect(keyOff).not.toBe(keyOn)
+
+    const groupOff = buildPlumbingPipeRunGeometry(baseDrain, {} as never)
+    const groupOn = buildPlumbingPipeRunGeometry(xrayDrain, {} as never)
+
+    let offDepthTests = 0
+    groupOff.traverse((obj) => {
+      if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+        expect(obj.material.depthTest).toBe(true)
+        expect(obj.renderOrder).toBe(0)
+        offDepthTests += 1
+      }
+    })
+    expect(offDepthTests).toBeGreaterThan(0)
+
+    let onXrayMeshes = 0
+    groupOn.traverse((obj) => {
+      if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+        expect(obj.material.depthTest).toBe(false)
+        expect(obj.material.depthWrite).toBe(false)
+        expect(obj.material.transparent).toBe(true)
+        expect(obj.renderOrder).toBe(30)
+        expect(obj.material.emissiveIntensity).toBeGreaterThan(0)
+        onXrayMeshes += 1
+      }
+    })
+    expect(onXrayMeshes).toBeGreaterThan(0)
+
+    // Above-grade / dwv-vent runs must remain normally depth-tested even if xraySubSlab is set
+    const ventNode = PlumbingPipeRunNode.parse({
+      ...plumbingPipeRunRenderDefinition.defaults(),
+      id: 'plumbpipe_vent_test',
+      system: 'dwv-vent',
+      material: 'abs-dwv',
+      nominalSize: '3"',
+      path: [
+        [0, -0.35, 0],
+        [0, 3.2, 0],
+      ],
+      xraySubSlab: true,
+    })
+    const ventGroup = buildPlumbingPipeRunGeometry(ventNode, {} as never)
+    ventGroup.traverse((obj) => {
+      if (obj instanceof Mesh && obj.material instanceof MeshStandardMaterial) {
+        expect(obj.material.depthTest).toBe(true)
+        expect(obj.renderOrder).toBe(0)
+      }
+    })
   })
 })

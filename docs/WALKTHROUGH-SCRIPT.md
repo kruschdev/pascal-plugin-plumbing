@@ -1,13 +1,13 @@
 # Walkthrough Voiceover Script (`@kruschdev/pascal-plugin-plumbing`)
 
-Timed narration script synchronized to [`assets/demo-walkthrough.mp4`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.mp4) (`1280 x 720` H.264 @ 24fps, `89.5s` runtime + 48 kHz AAC voiceover via `gemini-3.8-flash-tts` voice `Charon`, singular first-person voice).
+Timed narration script synchronized to [`assets/demo-walkthrough.mp4`](https://github.com/kruschdev/pascal-plugin-plumbing/releases/download/v0.2.1/demo-walkthrough.mp4) (`1280 x 720` H.264 @ 24fps, `99.7s` runtime + 48 kHz AAC voiceover via `gemini-3.8-flash-tts` voice `Charon`, singular first-person voice).
 
 ## Clean Continuous Narration Text (TTS Input)
 
 ```text
-This is Pascal Plugin Plumbing, an MIT plugin I built for Pascal Editor, running live on a fully furnished Mid-Century California Ranch with real-world bathroom, kitchen, and laundry SKUs. One click scans every placed toilet, double vanity, shower, apron sink, gas range, refrigerator, washer, dryer, and gas water heater, automatically routing cold-only lines to toilets and ice makers, hot and cold PEX to sinks and showers, gold fuel gas, rigid dryer exhaust, and sloped ABS drains with zero double geometry.
+This is Pascal Plugin Plumbing, an MIT plugin I built for Pascal Editor, running live on a fully furnished Mid-Century California Ranch with real-world bathroom, kitchen, and laundry SKUs. One click scans every placed toilet, double vanity, shower, apron sink, gas range, refrigerator, washer, dryer, and gas water heater, automatically concealing supply risers and vents inside the wall cavities while routing cold-only lines to toilets and ice makers, hot and cold PEX to sinks and showers, gold fuel gas, rigid dryer exhaust, and sloped ABS drains with zero double geometry.
 
-Switching to Low Walls and X-Ray Plumbing peels back the floor slab so you can inspect rotation-aligned angle stops, orthogonal red and blue PEX home-runs, orange hot recirculation, green three-inch roof vents, and every quarter-inch-per-foot sloped drain dropping to the three-inch building drain below grade.
+Switching to Low Walls and X-Ray Plumbing with Sub-Slab X-Ray Ground peels back both the walls and the ground plane so you can inspect rotation-aligned angle stops, orthogonal red and blue PEX home-runs, orange hot recirculation, green three-inch roof vents, and every quarter-inch-per-foot sloped drain dropping to the three-inch building drain below grade.
 
 Next, I open the interactive 3D PEX Manifold and two-by-six wet-wall cutaway right inside Pascal's split pane. Orbit the brass ball valves and three-inch PVC stack, then toggle Manifold Cover Off and Steel Enclosure Closed.
 

@@ -32,6 +32,9 @@ export const PlumbingManifoldNode = BaseNode.extend({
     .enum(['pex-a', 'pex-b', 'copper-l', 'copper-m', 'cpvc', 'csst', 'black-iron'])
     .default('pex-a'),
   coverRemoved: z.boolean().default(false),
+  furnishingSourceId: z.string().optional(),
+  catalogSku: z.string().optional(),
+  roughInOnly: z.boolean().default(false),
 })
 
 export type PlumbingManifoldNode = z.infer<typeof PlumbingManifoldNode>
@@ -79,6 +82,7 @@ export function buildPlumbingManifoldGeometry(
       manifoldKind: node.manifoldKind as ManifoldKind,
       portCount: node.portCount,
       coverRemoved: node.coverRemoved,
+      roughInOnly: node.roughInOnly,
     }),
   )
   return group
@@ -96,6 +100,19 @@ export function buildPlumbingManifoldFloorplan(
   const hd = 0.08
   const baseStroke = node.manifoldKind === 'gas-csst' ? '#eab308' : '#0284c7'
   const stroke = selected && view?.palette ? view.palette.selectedStroke : baseStroke
+
+  if (node.roughInOnly) {
+    const r = 0.08
+    const children: FloorplanGeometry[] = [
+      { kind: 'circle', cx, cy: cz, r, fill: baseStroke, fillOpacity: 0.25, stroke, strokeWidth: 0.02 },
+      { kind: 'line', x1: cx - r, y1: cz, x2: cx + r, y2: cz, stroke, strokeWidth: 0.015 },
+      { kind: 'line', x1: cx, y1: cz - r, x2: cx, y2: cz + r, stroke, strokeWidth: 0.015 },
+    ]
+    if (selected) {
+      children.push({ kind: 'move-handle', point: [cx, cz] })
+    }
+    return { kind: 'group', children }
+  }
 
   const p0 = rotateManifoldLocal2D(cx, cz, -hw, -hd, rot)
   const p1 = rotateManifoldLocal2D(cx, cz, hw, -hd, rot)
@@ -151,6 +168,7 @@ export const plumbingManifoldRenderDefinition: NodeDefinition<typeof PlumbingMan
     portCount: 12,
     supplyMaterial: 'pex-a',
     coverRemoved: false,
+    roughInOnly: false,
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },
@@ -161,7 +179,7 @@ export const plumbingManifoldRenderDefinition: NodeDefinition<typeof PlumbingMan
     snappable: {},
   },
   geometry: buildPlumbingManifoldGeometry,
-  geometryKey: (n) => JSON.stringify([n.manifoldKind, n.portCount, n.coverRemoved]),
+  geometryKey: (n) => JSON.stringify([n.manifoldKind, n.portCount, n.coverRemoved, n.roughInOnly ?? false]),
   ports: getPlumbingManifoldPorts,
   floorplan: buildPlumbingManifoldFloorplan,
   presentation: {

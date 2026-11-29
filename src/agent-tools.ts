@@ -212,7 +212,7 @@ export const plumbingAgentTools: PluginAgentTools = {
         clearExisting: z.boolean().default(true),
         syncOnly: z.boolean().default(false),
       },
-      annotations: { destructiveHint: false, idempotentHint: false },
+      annotations: { destructiveHint: true, idempotentHint: false },
     },
     {
       name: 'plumbing_calculate_loads',

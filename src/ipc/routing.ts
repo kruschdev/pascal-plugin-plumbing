@@ -784,24 +784,111 @@ function hasCavityScene(ctx?: PlumbingCavityContext): boolean {
   return false
 }
 
+function closestPointOnWalls2D(
+  x: number,
+  z: number,
+  walls: ReadonlyArray<WallSegment2D>,
+): { wall: WallSegment2D; t: number; point: readonly [number, number]; distanceM: number } | null {
+  let best: { wall: WallSegment2D; t: number; point: readonly [number, number]; distanceM: number } | null = null
+  for (const wall of walls) {
+    const dx = x - wall.start[0]
+    const dz = z - wall.start[1]
+    const rawT = (dx * wall.ux + dz * wall.uz) / wall.lengthM
+    const t = Math.max(0, Math.min(1, rawT))
+    const px = wall.start[0] + wall.ux * wall.lengthM * t
+    const pz = wall.start[1] + wall.uz * wall.lengthM * t
+    const dist = Math.hypot(x - px, z - pz)
+    if (!best || dist < best.distanceM) {
+      best = { wall, t, point: [px, pz], distanceM: dist }
+    }
+  }
+  return best
+}
+
+const cachedAnatomyByNodes = new WeakMap<Readonly<Record<string, SceneNodeLike>>, BuildingAnatomy>()
+
+function resolveAnatomyForContext(ctx?: PlumbingCavityContext): BuildingAnatomy | undefined {
+  if (!ctx) return undefined
+  if (ctx.anatomy) return ctx.anatomy
+  if (!ctx.nodes) return undefined
+  let cached = cachedAnatomyByNodes.get(ctx.nodes)
+  if (!cached) {
+    cached = compileBuildingAnatomy(ctx.nodes)
+    cachedAnatomyByNodes.set(ctx.nodes, cached)
+  }
+  return cached
+}
+
+function toWallSegment2D(w: CanonicalWall): WallSegment2D {
+  return {
+    id: w.id,
+    start: w.start,
+    end: w.end,
+    lengthM: w.lengthM,
+    thicknessM: w.thicknessM,
+    heightM: w.heightM,
+    ux: w.ux,
+    uz: w.uz,
+    nx: w.nx,
+    nz: w.nz,
+  }
+}
+
+function isSegmentAlongWalls(
+  a: Vec3,
+  b: Vec3,
+  walls: ReadonlyArray<WallSegment2D>,
+): boolean {
+  const maxY = Math.max(a[1], b[1])
+  const horiz = Math.hypot(b[0] - a[0], b[2] - a[2])
+  if (horiz < 1e-4) {
+    const nw = closestPointOnWalls2D(a[0], a[2], walls)
+    return Boolean(
+      nw &&
+        nw.distanceM <= Math.max(0.14, nw.wall.thicknessM / 2 + 0.06) &&
+        maxY <= nw.wall.heightM + 0.05,
+    )
+  }
+  const samples = Math.max(4, Math.ceil(horiz / 0.25) + 1)
+  for (let s = 0; s <= samples; s++) {
+    const t = s / samples
+    const sx = a[0] + (b[0] - a[0]) * t
+    const sy = a[1] + (b[1] - a[1]) * t
+    const sz = a[2] + (b[2] - a[2]) * t
+    const nw = closestPointOnWalls2D(sx, sz, walls)
+    if (
+      !nw ||
+      nw.distanceM > Math.max(0.14, nw.wall.thicknessM / 2 + 0.06) ||
+      sy > nw.wall.heightM + 0.05
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function exceedsConcaveFootprint(
   path: ReadonlyArray<Vec3>,
   ctx: PlumbingCavityContext | undefined,
   enforce: boolean,
 ): boolean {
   if (!enforce || !ctx || path.length < 2) return false
-  const anatomy = ctx.anatomy ?? (ctx.nodes ? compileBuildingAnatomy(ctx.nodes) : undefined)
+  const anatomy = resolveAnatomyForContext(ctx)
   if (!anatomy) return false
   const levelId = ctx.levelId ?? null
-  if (anatomy.getWalls(levelId).length === 0) return false
+  const rawWalls = anatomy.getWalls(levelId)
+  if (rawWalls.length === 0) return false
   const footprint = anatomy.getFootprint(levelId)
   // Only enforce concave void exclusion when the level actually has enclosed faces or room polygons
   if (!footprint.boundedFacesComplete && footprint.roomPolygons.length === 0) return false
+  const wallSegs: WallSegment2D[] = rawWalls.map(toWallSegment2D)
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1]!
     const b = path[i]!
     // Sub-slab / underground trenches (y <= 0.05 m) do not float in mid-air over outdoor notches
     if (a[1] <= 0.05 && b[1] <= 0.05) continue
+    // A segment traveling strictly inside solid building wall cavities is never floating over an outdoor notch
+    if (isSegmentAlongWalls(a, b, wallSegs)) continue
     if (
       !footprint.isSegmentInside(a, b, {
         precedence: 'room-first',
@@ -827,6 +914,120 @@ function isVentPathCodeCompliant(path: ReadonlyArray<Vec3>, minHorizontalY: numb
     if (horiz > 0.25 && Math.min(a[1], b[1]) < minHorizontalY - 0.02) return false
   }
   return true
+}
+
+function getWallsForCavityContext(ctx?: PlumbingCavityContext): WallSegment2D[] {
+  if (!ctx) return []
+  const anatomy = resolveAnatomyForContext(ctx)
+  if (anatomy) {
+    const canonical = anatomy.getWalls(ctx.levelId ?? null)
+    if (canonical.length > 0) {
+      return canonical.map(toWallSegment2D)
+    }
+  }
+  if (ctx.nodes) {
+    return extractWallSegments(ctx.nodes, ctx.levelId ?? null)
+  }
+  return []
+}
+
+function segmentsCross2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+): boolean {
+  const rX = bx - ax
+  const rZ = bz - az
+  const sX = dx - cx
+  const sZ = dz - cz
+  const denom = rX * sZ - rZ * sX
+  if (Math.abs(denom) < 1e-8) return false
+  const t = ((cx - ax) * sZ - (cz - az) * sX) / denom
+  const u = ((cx - ax) * rZ - (cz - az) * rX) / denom
+  return t > 0.02 && t < 0.98 && u > 0.01 && u < 0.99
+}
+
+const round4 = (v: number): number => Math.round(v * 10000) / 10000
+
+function resolveBackingWallSnap(
+  pt: Vec3,
+  ctx: PlumbingCavityContext | undefined,
+  obstacles: ReadonlyArray<PlumbingObstacle>,
+  pipeRadiusM: number,
+  buildingBounds: BuildingBounds2D | undefined,
+  checkFootprint: boolean,
+  maxDistM = 0.85,
+): Vec3 | null {
+  const walls = getWallsForCavityContext(ctx)
+  if (walls.length === 0) return null
+  const nw = closestPointOnWalls2D(pt[0], pt[2], walls)
+  if (!nw || nw.distanceM <= 0.03 || nw.distanceM > maxDistM) return null
+  const snap: Vec3 = [round4(nw.point[0]), pt[1], round4(nw.point[1])]
+  const stub: Vec3[] = [pt, snap]
+  // Allow exterior wall centerlines right on buildingBounds (margin = 0 + 0.05m tolerance)
+  if (buildingBounds) {
+    const wallEnv = resolveAllowedEnvelope(buildingBounds, pt, [snap[0], snap[2]], -0.05)
+    if (exceedsEnvelopeXZ(stub, wallEnv)) return null
+  }
+  if (exceedsConcaveFootprint(stub, ctx, checkFootprint)) return null
+  if (detectPlumbingClashes(stub, obstacles, pipeRadiusM).length > 0) return null
+  for (const w of walls) {
+    if (w.id === nw.wall.id) continue
+    if (segmentsCross2D(pt[0], pt[2], snap[0], snap[2], w.start[0], w.start[1], w.end[0], w.end[1])) {
+      return null
+    }
+  }
+  return snap
+}
+
+function resolveWallHeightForContext(ctx: PlumbingCavityContext | undefined, fallback = 2.75): number {
+  const walls = getWallsForCavityContext(ctx)
+  if (walls.length === 0) return fallback
+  let minH = Infinity
+  for (const w of walls) {
+    if (Number.isFinite(w.heightM) && w.heightM > 1.5 && w.heightM < 8) {
+      if (w.heightM < minH) minH = w.heightM
+    }
+  }
+  return Number.isFinite(minH) ? minH : fallback
+}
+
+function remapOverheadHorizontalBand(
+  path: ReadonlyArray<Vec3>,
+  targetY: number,
+  minHorizY = 1.9,
+  remapFinalHorizontalEndpoint = false,
+): Vec3[] {
+  if (path.length < 2) return [...path]
+  const out: Vec3[] = path.map((p) => [...p] as Vec3)
+  const rTargetY = round4(targetY)
+  for (let i = 1; i < out.length - 1; i++) {
+    const p = out[i]!
+    const prev = path[i - 1]!
+    const next = path[i + 1]!
+    const prevHoriz = Math.hypot(p[0] - prev[0], p[2] - prev[2]) > 0.03
+    const nextHoriz = Math.hypot(next[0] - p[0], next[2] - p[2]) > 0.03
+    if (p[1] >= minHorizY && (prevHoriz || nextHoriz)) {
+      out[i] = [p[0], rTargetY, p[2]]
+    }
+  }
+  // For dry vents terminating horizontally into the main vent stack (IPC 905.2), also lift the final
+  // endpoint so raising the penultimate vertex never introduces a downward terminal drop.
+  if (remapFinalHorizontalEndpoint && out.length >= 2) {
+    const lastIdx = out.length - 1
+    const prev = path[lastIdx - 1]!
+    const last = path[lastIdx]!
+    const finalHoriz = Math.hypot(last[0] - prev[0], last[2] - prev[2]) > 0.03
+    if (finalHoriz && last[1] >= minHorizY) {
+      out[lastIdx] = [last[0], Math.max(last[1], rTargetY), last[2]]
+    }
+  }
+  return cleanPath(out)
 }
 
 const defaultCavityGraphCache = new WeakMap<BuildingAnatomy, Map<string, LegalCavityGraph>>()
@@ -1095,21 +1296,40 @@ export function routeDwvDrainRun(params: {
     return cleanPath(pts)
   }
 
-  const primary = buildSlopedCandidate([
-    [to[0], from[2]],
-    [to[0], to[2]],
-  ])
+  // Wall-drained fixtures (rough-in >= 0.25 m, e.g., lavatories, kitchen sinks, disposals, dishwashers, washers):
+  // stub horizontally back into the backing wet-wall centerline at >= minSlopeInPerFt so the vertical drop
+  // stays concealed inside the wall stud cavity instead of dropping through open room air.
+  const wallDrainSnap =
+    hasCavityScene(cavityContext) && from[1] >= 0.25
+      ? resolveBackingWallSnap(from, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 0.24)
+      : null
+  const wallDrainJog: readonly [number, number] | undefined = wallDrainSnap
+    ? [wallDrainSnap[0], wallDrainSnap[2]]
+    : undefined
+
+  const primary = buildSlopedCandidate(
+    [
+      [to[0], wallDrainJog ? wallDrainJog[1] : from[2]],
+      [to[0], to[2]],
+    ],
+    startY,
+    wallDrainJog,
+  )
+  const drainEnv =
+    wallDrainJog && buildingBounds
+      ? resolveAllowedEnvelope(buildingBounds, from, [to[0], to[2]], -0.05)
+      : env
   let bestPath = primary
   let bestClashes = detectPlumbingClashes(primary, obstacles, pipeRadiusM)
   let bestBoundsViolation =
-    exceedsEnvelopeXZ(primary, env) || exceedsConcaveFootprint(primary, cavityContext, checkFootprint)
+    exceedsEnvelopeXZ(primary, drainEnv) || exceedsConcaveFootprint(primary, cavityContext, checkFootprint)
   let detoured = false
   let underBeamY: number | null = null
 
   if (bestClashes.length > 0 || bestBoundsViolation) {
     const tryCandidate = (cand: Vec3[]): boolean => {
       const boundsViol =
-        exceedsEnvelopeXZ(cand, env) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
+        exceedsEnvelopeXZ(cand, drainEnv) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
       if (boundsViol && !bestBoundsViolation) return false
       const c = detectPlumbingClashes(cand, obstacles, pipeRadiusM)
       const better =
@@ -1193,6 +1413,7 @@ export function routeDwvDrainRun(params: {
           ? detectPlumbingClashes([from, [from[0], dropProbeY, from[2]]], obstacles, pipeRadiusM)
           : []
       const startJogs: Array<readonly [number, number] | undefined> = [
+        ...(wallDrainJog ? [wallDrainJog] : []),
         undefined,
         ...(dropHits.length > 0 ? buildLateralEscapeCandidates(from[0], from[2], dropHits, edgePad) : []),
       ]
@@ -1332,10 +1553,75 @@ export function routeVentRun(params: {
   let bestTieInY = tieInHeightM
   let detoured = false
 
+  // Wall-Cavity-First Vent Concealment: when scene walls/cavity graph are present, try routing
+  // along connected top-plate wall cavities first (strictly < wallH so 100% hidden in Full Walls mode
+  // and >= wallH - 0.08 so zero IRC R602.6 horizontal stud-bore errors!) before open-room L-shapes.
+  if (hasCavityScene(cavityContext)) {
+    const wallH = resolveWallHeightForContext(cavityContext, ceilingHeightM)
+    const desiredTopChaseY = round4(
+      Math.max(
+        minHorizontalVentY,
+        Math.min(wallH - 0.055, Number.isFinite(minEndpointRoofCap) ? minEndpointRoofCap : wallH - 0.055),
+      ),
+    )
+    let adoptedWallVent = false
+    for (const bandSet of [['top-plate'] as const, ['top-plate', 'overhead-plenum', 'attic'] as const]) {
+      if (adoptedWallVent) break
+      const cavWall = routePlumbingViaLegalCavity({
+        ...cavityContext,
+        from,
+        to: [stackPoint[0], desiredTopChaseY, stackPoint[1]],
+        mode: 'non-descending-vent',
+        nominalSize,
+        material,
+        pipeRadiusM,
+        floodRimHeightM,
+        minHorizontalElevationM: minHorizontalVentY,
+        preferWallFollowing: true,
+        allowedBands: bandSet,
+        // Allow top-plate topology discovery under low/default eaves before remapping to desiredTopChaseY
+        // and enforcing full roof clearance via `exceedsRoofPlane` below.
+        ...(bandSet.length === 1 && bandSet[0] === 'top-plate'
+          ? { graph: undefined, roofClearanceM: 0.01 }
+          : {}),
+        obstacles,
+      })
+      if (cavWall.path.length >= 2) {
+        const remapped =
+          desiredTopChaseY <= wallH - 0.04 && desiredTopChaseY >= minHorizontalVentY
+            ? remapOverheadHorizontalBand(cavWall.path, desiredTopChaseY, minHorizontalVentY - 0.05, true)
+            : cavWall.path
+        const wallEnv = buildingBounds ? resolveAllowedEnvelope(buildingBounds, from, stackPoint, -0.05) : env
+        for (const cand of [remapped, cavWall.path]) {
+          if (
+            isVentPathCodeCompliant(cand, floodRimHeightM + IPC_RULE_THRESHOLDS.ventMinAboveFloodRimM) &&
+            !exceedsEnvelopeXZ(cand, wallEnv) &&
+            !exceedsConcaveFootprint(cand, cavityContext, checkFootprint) &&
+            !exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt) &&
+            detectPlumbingClashes(cand, obstacles, pipeRadiusM).length === 0
+          ) {
+            if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) detoured = true
+            bestPath = cand
+            bestClashes = []
+            bestBoundsViolation = false
+            bestRoofViolation = false
+            bestTieInY = cand[cand.length - 1]![1]
+            adoptedWallVent = true
+            break
+          }
+        }
+      }
+    }
+  }
+
+  const ventDetourEnv =
+    buildingBounds && hasCavityScene(cavityContext)
+      ? resolveAllowedEnvelope(buildingBounds, from, stackPoint, -0.05)
+      : env
   if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) {
     const tryVent = (cand: Vec3[], tieY: number): boolean => {
       const boundsViol =
-        exceedsEnvelopeXZ(cand, env) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
+        exceedsEnvelopeXZ(cand, ventDetourEnv) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
       const roofViol = exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt)
       if (boundsViol && !bestBoundsViolation) return false
       if (roofViol && !bestRoofViolation && boundsViol === bestBoundsViolation) return false
@@ -1582,13 +1868,158 @@ export function routePressurizedPipeRun(params: {
     return cleanPath(pts)
   }
 
-  const primary = buildCandidate(euclideanInCavity ? 'diag' : 'x', 0)
+  const fromWallSnap = hasCavityScene(cavityContext)
+    ? resolveBackingWallSnap(from, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
+    : null
+  const toWallSnap = hasCavityScene(cavityContext)
+    ? resolveBackingWallSnap(to, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
+    : null
+  const wallFromJog: readonly [number, number] | undefined = fromWallSnap
+    ? [fromWallSnap[0], fromWallSnap[2]]
+    : undefined
+  const wallToJog: readonly [number, number] | undefined = toWallSnap
+    ? [toWallSnap[0], toWallSnap[2]]
+    : undefined
+
+  const pressWallEnv =
+    buildingBounds && hasCavityScene(cavityContext)
+      ? resolveAllowedEnvelope(buildingBounds, from, [to[0], to[2]], -0.05)
+      : env
+  const primaryEnv = wallFromJog || wallToJog ? pressWallEnv : env
+  const primary = buildCandidate(
+    euclideanInCavity ? 'diag' : 'x',
+    0,
+    routingPlaneY,
+    wallFromJog,
+    wallToJog,
+  )
   let bestPath = primary
   let bestClashes = detectPlumbingClashes(primary, obstacles, pipeRadiusM)
   let bestBoundsViolation =
-    exceedsEnvelopeXZ(primary, env) || exceedsConcaveFootprint(primary, cavityContext, checkFootprint)
+    exceedsEnvelopeXZ(primary, primaryEnv) || exceedsConcaveFootprint(primary, cavityContext, checkFootprint)
   let bestRoofViolation = exceedsRoofPlane(primary, pipeRadiusM, maxRoofYAt)
   let detoured = false
+
+  // Wall-Cavity-First Concealment for overhead pressurized runs (> 1.8 m):
+  // Route between wall-snapped risers strictly inside connected upper wall cavities (top-plate chase)
+  // so pipes stay hidden when Full Walls are enabled, while honoring BUG-PS-05 (>= 2.0 m horizontal travel)
+  // and IRC R602.6 (large mains & fuel gas stay in the top-plate zone >= wallH - 0.08).
+  if (hasCavityScene(cavityContext) && routingPlaneY > 1.8) {
+    const coreFrom: Vec3 = fromWallSnap ?? from
+    const coreTo: Vec3 = toWallSnap ?? to
+    const wallH = resolveWallHeightForContext(cavityContext, Math.max(2.7, routingPlaneY + 0.25))
+    const isLargeOrGas =
+      material === 'black-iron' ||
+      material === 'csst' ||
+      Boolean(nominalSize && getPipeOuterDiameterM(nominalSize, material) > getPipeOuterDiameterM('3/4"', material) + 1e-4)
+    const endpointRoofCap = maxRoofYAt
+      ? Math.min(maxRoofYAt(coreFrom[0], coreFrom[2]), maxRoofYAt(coreTo[0], coreTo[2])) - pipeRadiusM - 0.09
+      : Infinity
+    const roofClampedMaxY = Number.isFinite(endpointRoofCap)
+      ? Math.min(wallH - 0.06, endpointRoofCap)
+      : wallH - 0.06
+    const desiredChaseY = isLargeOrGas
+      ? round4(Math.min(roofClampedMaxY, Math.max(2.05, wallH - 0.075)))
+      : round4(Math.min(roofClampedMaxY, Math.max(2.05, routingPlaneY)))
+    const bandPasses: ReadonlyArray<readonly CavityBand[]> = params.allowedBands
+      ? [params.allowedBands]
+      : [['top-plate'], ['top-plate', 'overhead-plenum', 'attic']]
+    let adoptedWallSupply = false
+    for (const preferredBands of bandPasses) {
+      if (adoptedWallSupply) break
+      const cavWall = routePlumbingViaLegalCavity({
+        ...cavityContext,
+        from: coreFrom,
+        to: coreTo,
+        mode: euclideanInCavity ? 'euclidean-cavity' : 'orthogonal',
+        nominalSize,
+        material,
+        pipeRadiusM,
+        preferWallFollowing: true,
+        allowedBands: preferredBands,
+        ...(preferredBands.length === 1 && preferredBands[0] === 'top-plate'
+          ? { graph: undefined, roofClearanceM: 0.01 }
+          : {}),
+        obstacles,
+      })
+      if (cavWall.path.length >= 2) {
+        const wrapStubs = (corePath: ReadonlyArray<Vec3>): Vec3[] => {
+          const pts: Vec3[] = []
+          const first = corePath[0]!
+          const last = corePath[corePath.length - 1]!
+          if (fromWallSnap) {
+            pts.push(from)
+            // Keep stub strictly horizontal/orthogonal if kernel snapped first vertex in Y or XZ
+            if (Math.abs(first[1] - from[1]) > 1e-3) {
+              if (!euclideanInCavity && Math.abs(first[0] - from[0]) > 0.01 && Math.abs(first[2] - from[2]) > 0.01) {
+                pts.push([first[0], from[1], from[2]])
+              }
+              pts.push([first[0], from[1], first[2]])
+            } else if (!euclideanInCavity && Math.abs(first[0] - from[0]) > 0.01 && Math.abs(first[2] - from[2]) > 0.01) {
+              pts.push([first[0], from[1], from[2]])
+            }
+          }
+          pts.push(...corePath)
+          if (toWallSnap) {
+            if (Math.abs(last[1] - to[1]) > 1e-3) {
+              pts.push([last[0], to[1], last[2]])
+              if (!euclideanInCavity && Math.abs(to[0] - last[0]) > 0.01 && Math.abs(to[2] - last[2]) > 0.01) {
+                pts.push([to[0], to[1], last[2]])
+              }
+            } else if (!euclideanInCavity && Math.abs(to[0] - last[0]) > 0.01 && Math.abs(to[2] - last[2]) > 0.01) {
+              pts.push([to[0], to[1], last[2]])
+            }
+            pts.push(to)
+          }
+          return cleanPath(pts)
+        }
+        const remappedCore = remapOverheadHorizontalBand(cavWall.path, desiredChaseY, 2.0)
+        const coreCandidates = [remappedCore, cavWall.path]
+        const obeysOverheadFloor = (p: ReadonlyArray<Vec3>): boolean => {
+          for (let i = 1; i < p.length; i++) {
+            const a = p[i - 1]!
+            const b = p[i]!
+            if (Math.hypot(b[0] - a[0], b[2] - a[2]) > 0.5 && Math.min(a[1], b[1]) < 2.0 - 1e-3) {
+              return false
+            }
+          }
+          return true
+        }
+        const obeysOrthogonality = (p: ReadonlyArray<Vec3>): boolean => {
+          if (euclideanInCavity) return true
+          for (let i = 1; i < p.length; i++) {
+            const a = p[i - 1]!
+            const b = p[i]!
+            const dx = Math.abs(b[0] - a[0])
+            const dz = Math.abs(b[2] - a[2])
+            if ((dx > 0.02 || dz > 0.02) && Math.min(dx, dz) >= 0.01) {
+              return false
+            }
+          }
+          return true
+        }
+        for (const coreCand of coreCandidates) {
+          if (!obeysOverheadFloor(coreCand)) continue
+          const cand = wrapStubs(coreCand)
+          if (
+            obeysOrthogonality(cand) &&
+            !exceedsEnvelopeXZ(cand, pressWallEnv) &&
+            !exceedsConcaveFootprint(cand, cavityContext, checkFootprint) &&
+            !exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt) &&
+            detectPlumbingClashes(cand, obstacles, pipeRadiusM).length === 0
+          ) {
+            if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) detoured = true
+            bestPath = cand
+            bestClashes = []
+            bestBoundsViolation = false
+            bestRoofViolation = false
+            adoptedWallSupply = true
+            break
+          }
+        }
+      }
+    }
+  }
 
   if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) {
     const maxEval = 300
@@ -1597,7 +2028,7 @@ export function routePressurizedPipeRun(params: {
       if (!bypassBudget && evalCount >= maxEval) return true
       if (!bypassBudget) evalCount += 1
       const boundsViol =
-        exceedsEnvelopeXZ(cand, env) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
+        exceedsEnvelopeXZ(cand, pressWallEnv) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
       const roofViol = exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt)
       if (boundsViol && !bestBoundsViolation) return !bypassBudget && evalCount >= maxEval
       if (roofViol && !bestRoofViolation && boundsViol === bestBoundsViolation) return !bypassBudget && evalCount >= maxEval
@@ -1709,7 +2140,13 @@ export function routePressurizedPipeRun(params: {
       const yHi = Math.max(anchor[1], maxPlaneY)
       const scored = rawEscapes
         .filter(([jx, jz]) => {
-          if (env && (jx < env.minX - 1e-4 || jx > env.maxX + 1e-4 || jz < env.minZ - 1e-4 || jz > env.maxZ + 1e-4)) {
+          if (
+            pressWallEnv &&
+            (jx < pressWallEnv.minX - 1e-4 ||
+              jx > pressWallEnv.maxX + 1e-4 ||
+              jz < pressWallEnv.minZ - 1e-4 ||
+              jz > pressWallEnv.maxZ + 1e-4)
+          ) {
             return false
           }
           if (

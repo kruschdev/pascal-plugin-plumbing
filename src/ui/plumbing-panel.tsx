@@ -180,6 +180,38 @@ export default function PlumbingHostPanel() {
       : levelId ?? 'No Level'
   const codePrefix = codeEdition.startsWith('UPC') ? 'UPC' : 'IPC'
 
+  const subSlabXrayActive = useMemo(() => {
+    let subSlabTotal = 0
+    let subSlabEnabled = 0
+    for (const raw of Object.values(record)) {
+      if (raw.type !== 'plumbing:pipe-run' || !belongsToLevel(record, raw, levelId)) continue
+      const p = raw.path as ReadonlyArray<readonly [number, number, number]> | undefined
+      if (!Array.isArray(p) || !p.some((pt) => pt[1] < -0.005)) continue
+      if (raw.system === 'dwv-vent') continue
+      subSlabTotal += 1
+      if (raw.xraySubSlab === true) subSlabEnabled += 1
+    }
+    return subSlabTotal > 0 && subSlabEnabled === subSlabTotal
+  }, [record, levelId])
+
+  const setSubSlabXray = (enabled: boolean) => {
+    const updates: Array<{ id: AnyNode['id']; data: Record<string, unknown> }> = []
+    for (const raw of Object.values(record)) {
+      if (raw.type !== 'plumbing:pipe-run' || !belongsToLevel(record, raw, levelId)) continue
+      const p = raw.path as ReadonlyArray<readonly [number, number, number]> | undefined
+      if (!Array.isArray(p) || !p.some((pt) => pt[1] < -0.005)) continue
+      if (raw.system === 'dwv-vent') continue
+      if (Boolean(raw.xraySubSlab) !== enabled) {
+        updates.push({ id: raw.id as AnyNode['id'], data: { xraySubSlab: enabled } })
+      }
+    }
+    if (updates.length > 0) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        updateNodes(updates as Parameters<typeof updateNodes>[0])
+      })
+    }
+  }
+
   const derivedHiddenSystems = useMemo(() => {
     const counts: Record<PlumbingSystem, { total: number; hidden: number }> = {
       'cold-water': { total: 0, hidden: 0 },
@@ -249,14 +281,32 @@ export default function PlumbingHostPanel() {
       },
       { activeLevelId: levelId },
     )
-    runAsSingleSceneHistoryStep(useScene, () => {
-      if (outcome.changes?.delete && outcome.changes.delete.length > 0) {
-        deleteNodes(outcome.changes.delete as never)
-      }
-      if (outcome.changes?.create && outcome.changes.create.length > 0) {
-        createNodes(outcome.changes.create as never)
-      }
-    })
+    const hasDeletes = (outcome.changes?.delete?.length ?? 0) > 0
+    const hasCreates = (outcome.changes?.create?.length ?? 0) > 0
+    if (hasDeletes || hasCreates) {
+      runAsSingleSceneHistoryStep(useScene, () => {
+        if (hasDeletes) {
+          deleteNodes(outcome.changes!.delete as never)
+        }
+        if (hasCreates) {
+          const toCreate = subSlabXrayActive
+            ? outcome.changes!.create!.map((item) => {
+                const n = item.node as unknown as Record<string, unknown>
+                if (
+                  n.type === 'plumbing:pipe-run' &&
+                  n.system !== 'dwv-vent' &&
+                  Array.isArray(n.path) &&
+                  (n.path as ReadonlyArray<readonly [number, number, number]>).some((pt) => pt[1] < -0.005)
+                ) {
+                  return { ...item, node: { ...n, xraySubSlab: true } }
+                }
+                return item
+              })
+            : outcome.changes!.create!
+          createNodes(toCreate as never)
+        }
+      })
+    }
     setStatusMsg(String(outcome.result.summary))
   }
 
@@ -347,13 +397,31 @@ export default function PlumbingHostPanel() {
     )
     if (outcome.changes?.create && outcome.changes.create.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
-        createNodes(outcome.changes.create as never)
+        const toCreate = subSlabXrayActive
+          ? outcome.changes!.create!.map((item) => {
+              const n = item.node as unknown as Record<string, unknown>
+              if (
+                n.type === 'plumbing:pipe-run' &&
+                n.system !== 'dwv-vent' &&
+                Array.isArray(n.path) &&
+                (n.path as ReadonlyArray<readonly [number, number, number]>).some((pt) => pt[1] < -0.005)
+              ) {
+                return { ...item, node: { ...n, xraySubSlab: true } }
+              }
+              return item
+            })
+          : outcome.changes!.create!
+        createNodes(toCreate as never)
       })
       const connCount = outcome.result.connectedPipeRunCount ?? 0
+      const noCoreHint =
+        autoConnectOnPlace && connCount === 0 && !outcome.result.hasSupplySource && !outcome.result.hasDwvStack
+          ? ' (run Auto-Populate or place a manifold/stack first to auto-connect)'
+          : ''
       setStatusMsg(
         connCount > 0
           ? `Placed ${String(outcome.result.name)} + routed ${connCount} supply/DWV/vent line(s).`
-          : `Placed ${String(outcome.result.name)}.`,
+          : `Placed ${String(outcome.result.name)}${noCoreHint}.`,
       )
     }
   }
@@ -529,6 +597,7 @@ export default function PlumbingHostPanel() {
             onClick={() => {
               setXrayFamily(null)
               setWallMode('up')
+              setSubSlabXray(false)
             }}
             style={{
               ...ghostBtnStyle,
@@ -544,6 +613,7 @@ export default function PlumbingHostPanel() {
             onClick={() => {
               setXrayFamily(null)
               setWallMode('cutaway')
+              setSubSlabXray(false)
             }}
             style={{
               ...ghostBtnStyle,
@@ -559,6 +629,7 @@ export default function PlumbingHostPanel() {
             onClick={() => {
               setXrayFamily(null)
               setWallMode('down')
+              setSubSlabXray(false)
             }}
             style={{
               ...ghostBtnStyle,
@@ -571,7 +642,11 @@ export default function PlumbingHostPanel() {
           </button>
           <button
             type="button"
-            onClick={() => setXrayFamily(xrayFamily === 'other' ? null : 'other')}
+            onClick={() => {
+              const nextOn = xrayFamily !== 'other'
+              setXrayFamily(nextOn ? 'other' : null)
+              setSubSlabXray(nextOn)
+            }}
             style={{
               ...ghostBtnStyle,
               background: xrayFamily === 'other' ? 'rgba(16,185,129,0.22)' : 'transparent',
@@ -582,6 +657,21 @@ export default function PlumbingHostPanel() {
             X-Ray Plumbing
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => setSubSlabXray(!subSlabXrayActive)}
+          style={{
+            ...ghostBtnStyle,
+            width: '100%',
+            background: subSlabXrayActive ? 'rgba(56,189,248,0.22)' : 'transparent',
+            borderColor: subSlabXrayActive ? 'rgba(56,189,248,0.65)' : 'rgba(148,163,184,0.35)',
+            color: subSlabXrayActive ? '#38bdf8' : 'inherit',
+            fontWeight: subSlabXrayActive ? 600 : 400,
+          }}
+          title="Render sub-slab DWV drains and below-grade pipes through the ground plane and floor slab"
+        >
+          {subSlabXrayActive ? 'Sub-Slab Drains: X-Ray Ground ON' : 'Sub-Slab Drains (X-Ray Ground)'}
+        </button>
       </div>
 
       <div style={sectionStyle}>

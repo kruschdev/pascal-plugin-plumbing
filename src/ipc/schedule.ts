@@ -405,8 +405,12 @@ export function buildPlumbingSchedule(
   let hasCsstGas = false
   let detectedWhFuel: 'gas' | 'electric' | 'hpwh' | 'tankless-gas' | undefined
 
-  // First collect equipment/HVAC gas loads so fuel-gas pipes targeting them are never double-counted
+  const countedExternalHotTargetIds = new Set<string>()
+  // First collect equipment/HVAC gas loads (and seed manifolds / gas-meters so trunk gas runs targeting them never double-count)
   for (const n of all) {
+    if (n.type === 'plumbing:manifold' || (n.type === 'plumbing:equipment' && n.equipmentKind === 'gas-meter')) {
+      countedGasTargetIds.add(n.id)
+    }
     if (
       ((n.type === 'plumbing:equipment' && n.equipmentKind !== 'gas-meter') ||
         n.type === 'hvac:equipment') &&
@@ -435,20 +439,25 @@ export function buildPlumbingSchedule(
     const path = Array.isArray(n.path) ? (n.path as ReadonlyArray<readonly [number, number, number]>) : []
     const lengthFt = polylineLengthM(path) * METERS_TO_FEET
 
-    // Include auxiliary cold-water branch loads targeting external catalog/furnishing appliances (e.g. fridge ice makers)
+    // Include auxiliary cold/hot branch loads targeting external catalog/furnishing appliances (e.g. fridge ice makers)
     if (
-      system === 'cold-water' &&
+      (system === 'cold-water' || system === 'hot-water') &&
       typeof n.targetNodeId === 'string' &&
       n.targetNodeId &&
-      !countedExternalColdTargetIds.has(n.targetNodeId) &&
       typeof n.wsfuLoad === 'number' &&
       n.wsfuLoad > 0
     ) {
       const targetNode = nodes[n.targetNodeId]
       if (targetNode && !targetNode.type.startsWith('plumbing:')) {
-        countedExternalColdTargetIds.add(n.targetNodeId)
-        totalWsfuCold += n.wsfuLoad
-        totalWsfu += n.wsfuLoad
+        if (system === 'cold-water' && !countedExternalColdTargetIds.has(n.targetNodeId)) {
+          countedExternalColdTargetIds.add(n.targetNodeId)
+          totalWsfuCold += n.wsfuLoad
+          totalWsfu += n.wsfuLoad
+        } else if (system === 'hot-water' && !countedExternalHotTargetIds.has(n.targetNodeId)) {
+          countedExternalHotTargetIds.add(n.targetNodeId)
+          totalWsfuHot += n.wsfuLoad
+          totalWsfu += n.wsfuLoad
+        }
       }
     }
 

@@ -49,6 +49,7 @@ import {
   type PlumbingSystem,
   type SupplyTopology,
   getFixtureDfu,
+  getFixtureWsfu,
 } from './ipc/tables'
 
 function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
@@ -300,6 +301,8 @@ export const plumbingAgentOperations = {
       electricalDemand: ElectricalPowerDemand | null
       connectedSystems?: PlumbingSystem[]
       connectedPipeRunCount?: number
+      hasSupplySource?: boolean
+      hasDwvStack?: boolean
     }
     changes: PlumbingOpChanges
   } => {
@@ -310,7 +313,9 @@ export const plumbingAgentOperations = {
     const id = deterministicId('plumbfix', nodes)
     const electricalDemand = getFixtureElectricalDemand(kind)
     const codeEdition = input.codeEdition ?? 'IPC-2021'
+    const occupancy = input.occupancy ?? 'residential'
     const dfu = getFixtureDfu(kind, codeEdition)
+    const wsfu = getFixtureWsfu(kind, occupancy)
     const resolvedPos: [number, number, number] = [
       input.position[0],
       input.position[1] === 0 && spec.roughInHeightM > 0 ? spec.roughInHeightM : input.position[1],
@@ -329,9 +334,9 @@ export const plumbingAgentOperations = {
       fixtureKind: kind,
       roomName: input.roomName ?? defaultRoomNameForFixture(kind),
       dfu,
-      wsfuCold: spec.wsfuCold,
-      wsfuHot: spec.wsfuHot,
-      wsfuTotal: spec.wsfuTotal,
+      wsfuCold: wsfu.cold,
+      wsfuHot: wsfu.hot,
+      wsfuTotal: wsfu.total,
       trapSize: spec.minTrapIn,
       drainSize: spec.minDrainIn,
       ventSize: spec.minVentIn,
@@ -344,6 +349,8 @@ export const plumbingAgentOperations = {
     const created: Array<{ node: AnyNode; parentId?: string }> = [{ node, parentId: levelId }]
     let connectedSystems: PlumbingSystem[] | undefined
     let connectedPipeRunCount: number | undefined
+    let hasSupplySource: boolean | undefined
+    let hasDwvStack: boolean | undefined
 
     if (input.autoConnect === true) {
       const conn = planConnectSingleFixture(
@@ -355,8 +362,8 @@ export const plumbingAgentOperations = {
           position: resolvedPos,
           rotation: input.rotation ?? 0,
           dfu,
-          wsfuCold: spec.wsfuCold,
-          wsfuHot: spec.wsfuHot,
+          wsfuCold: wsfu.cold,
+          wsfuHot: wsfu.hot,
           drainSize: spec.minDrainIn,
           ventSize: spec.minVentIn,
           supplySize: spec.supplySizeIn,
@@ -364,7 +371,7 @@ export const plumbingAgentOperations = {
         {
           levelId,
           codeEdition,
-          occupancy: input.occupancy,
+          occupancy,
           supplyMaterial: input.supplyMaterial,
           dwvMaterial: input.dwvMaterial,
           foundationType: input.foundationType,
@@ -372,6 +379,8 @@ export const plumbingAgentOperations = {
       )
       connectedSystems = conn.connectedSystems
       connectedPipeRunCount = conn.pipeRuns.length
+      hasSupplySource = conn.hasSupplySource
+      hasDwvStack = conn.hasDwvStack
       for (const r of conn.pipeRuns) {
         const pipeNode = {
           object: 'node',
@@ -392,9 +401,11 @@ export const plumbingAgentOperations = {
         name: node.name,
         fixtureKind: kind,
         dfu,
-        wsfu: spec.wsfuTotal,
+        wsfu: wsfu.total,
         electricalDemand,
-        ...(connectedSystems !== undefined ? { connectedSystems, connectedPipeRunCount } : {}),
+        ...(connectedSystems !== undefined
+          ? { connectedSystems, connectedPipeRunCount, hasSupplySource, hasDwvStack }
+          : {}),
       },
       changes: { create: created },
     }

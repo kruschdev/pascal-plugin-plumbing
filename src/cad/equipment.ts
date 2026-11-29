@@ -78,6 +78,13 @@ export function buildEquipmentCad(params: {
     }
 
     case 'water-heater-tankless-gas': {
+      // Bottom service valves (cold, hot, gas) — in roughInOnly mode render only stubs so placed SKU doesn't Z-fight
+      if (roughInOnly) {
+        add(new Mesh(new CylinderGeometry(0.014, 0.014, 0.18, 10), pool.pexColdBlue), 0.10, 0.96, 0)
+        add(new Mesh(new CylinderGeometry(0.014, 0.014, 0.18, 10), pool.pexHotRed), -0.10, 0.96, 0)
+        add(new Mesh(new CylinderGeometry(0.015, 0.015, 0.18, 10), pool.csstYellow), 0.0, 0.96, 0)
+        break
+      }
       add(new Mesh(new BoxGeometry(0.38, 0.62, 0.26), pool.enamelSteel), 0, 1.35, 0)
       add(new Mesh(new BoxGeometry(0.12, 0.08, 0.02), pool.darkRubber), 0, 1.35, 0.135)
       // Top concentric vent

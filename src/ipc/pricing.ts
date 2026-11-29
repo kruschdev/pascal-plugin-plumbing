@@ -282,35 +282,53 @@ export function buildPlumbingBom(
     })
   }
 
-  // 1. Equipment
-  const eqCounts = new Map<EquipmentKind, number>()
+  // 1. Equipment (separate roughInOnly SKU-linked units so real-world water heater SKUs aren't double-billed)
+  const eqFullCounts = new Map<EquipmentKind, number>()
+  const eqRoughOnlyCounts = new Map<EquipmentKind, number>()
   for (const n of all) {
     if (n.type !== 'plumbing:equipment') continue
     const k = (n.equipmentKind as EquipmentKind) || 'water-heater-tank-electric'
-    eqCounts.set(k, (eqCounts.get(k) ?? 0) + 1)
+    if (n.roughInOnly === true) {
+      eqRoughOnlyCounts.set(k, (eqRoughOnlyCounts.get(k) ?? 0) + 1)
+    } else {
+      eqFullCounts.set(k, (eqFullCounts.get(k) ?? 0) + 1)
+    }
   }
-  for (const [k, qty] of eqCounts) {
+  for (const [k, qty] of eqFullCounts) {
     const p = EQUIPMENT_PRICES[k] ?? { mat: 350, hrs: 2.5, label: k }
     addLine('Equipment', p.label, 'ea', qty, p.mat, qty * p.hrs)
   }
+  for (const [k, qty] of eqRoughOnlyCounts) {
+    const p = EQUIPMENT_PRICES[k] ?? { mat: 350, hrs: 2.5, label: k }
+    addLine('Equipment', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.25), round2(qty * p.hrs * 0.55))
+  }
 
-  // 2. Manifolds
-  const manCounts = new Map<ManifoldKind, number>()
+  // 2. Manifolds (separate roughInOnly SKU-linked manifolds so catalog SKUs aren't double-billed)
+  const manFullCounts = new Map<ManifoldKind, number>()
+  const manRoughOnlyCounts = new Map<ManifoldKind, number>()
   for (const n of all) {
     if (n.type !== 'plumbing:manifold') continue
     const k = (n.manifoldKind as ManifoldKind) || 'pex-homerun'
-    manCounts.set(k, (manCounts.get(k) ?? 0) + 1)
+    if (n.roughInOnly === true) {
+      manRoughOnlyCounts.set(k, (manRoughOnlyCounts.get(k) ?? 0) + 1)
+    } else {
+      manFullCounts.set(k, (manFullCounts.get(k) ?? 0) + 1)
+    }
   }
-  for (const [k, qty] of manCounts) {
+  for (const [k, qty] of manFullCounts) {
     const p = MANIFOLD_PRICES[k] ?? { mat: 295, hrs: 3.0, label: k }
     addLine('Manifolds', p.label, 'ea', qty, p.mat, qty * p.hrs)
   }
+  for (const [k, qty] of manRoughOnlyCounts) {
+    const p = MANIFOLD_PRICES[k] ?? { mat: 295, hrs: 3.0, label: k }
+    addLine('Manifolds', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55))
+  }
 
-  // 3. Fixtures (separate linked real-world SKU rough-in-only assemblies so porcelain/trim isn't double-billed)
+  // 3. Fixtures (separate linked real-world SKU/furnishing rough-in-only assemblies so porcelain/trim isn't double-billed)
   const fixFullCounts = new Map<FixtureKind, number>()
   const fixRoughOnlyCounts = new Map<FixtureKind, number>()
   for (const f of schedule.fixtures) {
-    if (f.roughInOnly && f.catalogSku) {
+    if (f.roughInOnly) {
       fixRoughOnlyCounts.set(f.fixtureKind, (fixRoughOnlyCounts.get(f.fixtureKind) ?? 0) + 1)
     } else {
       fixFullCounts.set(f.fixtureKind, (fixFullCounts.get(f.fixtureKind) ?? 0) + 1)
@@ -322,7 +340,7 @@ export function buildPlumbingBom(
   }
   for (const [k, qty] of fixRoughOnlyCounts) {
     const p = FIXTURE_ROUGH_PRICES[k] ?? { mat: 200, hrs: 2.0 }
-    addLine('Fixtures', `${k} (rough-in stub-out, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), qty * p.hrs)
+    addLine('Fixtures', `${k} (rough-in stub-out, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55))
   }
 
   // 4. Pipe & Tubing (with 10% waste factor)
@@ -350,9 +368,25 @@ export function buildPlumbingBom(
   }
 
   // 5. Fittings, Hangers, P-Traps, Cleanouts, Angle Stops & Consumables
+  const externalSupplyKeys = new Set<string>()
+  for (const n of all) {
+    if (
+      n.type === 'plumbing:pipe-run' &&
+      (n.system === 'cold-water' || n.system === 'hot-water') &&
+      typeof n.targetNodeId === 'string' &&
+      n.targetNodeId
+    ) {
+      const target = nodes[n.targetNodeId]
+      if (target && !target.type.startsWith('plumbing:')) {
+        externalSupplyKeys.add(`${n.system}:${n.targetNodeId}`)
+      }
+    }
+  }
+  const externalSupplyStops = externalSupplyKeys.size
   const fixTotal = schedule.fixtures.length
   const dwvFixtureCount = schedule.fixtures.filter((f) => f.drainSize !== null || f.dfu > 0).length
-  const supplyFixtureCount = schedule.fixtures.filter((f) => f.supplySize !== null || f.wsfuTotal > 0).length
+  const supplyFixtureCount =
+    schedule.fixtures.filter((f) => f.supplySize !== null || f.wsfuTotal > 0).length + externalSupplyStops
   const hasDwvScope = totalDwvFt > 0 || dwvFixtureCount > 0
   const hasSupplyScope = totalSupplyFt > 0 || supplyFixtureCount > 0
   if (fixTotal > 0 || totalPipeFt > 0) {
@@ -377,10 +411,11 @@ export function buildPlumbingBom(
       'mop-sink',
       'drinking-fountain',
     ])
-    const angleStops = schedule.fixtures.reduce((sum, f) => {
-      if (NO_ANGLE_STOP_FIXTURES.has(f.fixtureKind)) return sum
-      return sum + (f.wsfuCold > 0 ? 1 : 0) + (f.wsfuHot > 0 ? 1 : 0)
-    }, 0)
+    const angleStops =
+      schedule.fixtures.reduce((sum, f) => {
+        if (NO_ANGLE_STOP_FIXTURES.has(f.fixtureKind)) return sum
+        return sum + (f.wsfuCold > 0 ? 1 : 0) + (f.wsfuHot > 0 ? 1 : 0)
+      }, 0) + externalSupplyStops
 
     addLine('Fittings & Accessories', 'DWV Fittings (Wyes, Combos, Sweeps, San-Tees)', 'ea', dwvFittings, 7.5, dwvFittings * 0.08)
     addLine('Fittings & Accessories', 'Supply Fittings & Crimp/Expansion Rings', 'ea', supplyFittings, 4.2, supplyFittings * 0.05)

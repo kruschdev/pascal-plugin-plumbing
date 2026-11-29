@@ -14,7 +14,7 @@ import {
   nodeType,
   objectId,
 } from '@pascal-app/core'
-import { Group } from 'three'
+import { Box3, Group, Mesh, MeshStandardMaterial } from 'three'
 import { z } from 'zod'
 import { buildPipeRunCad } from '../cad/fittings'
 import { systemColorMeta } from '../cad/materials'
@@ -82,6 +82,8 @@ export const PlumbingPipeRunNode = BaseNode.extend({
   isHorizontalSanTee: z.boolean().default(false),
   isMainVentStack: z.boolean().default(false),
   showFramingPenetrations: z.boolean().default(true),
+  /** When true, sub-slab / below-grade runs render through the opaque ground plane & floor slab (X-Ray Ground). */
+  xraySubSlab: z.boolean().default(false),
   /** Optional revision token bumped when adjacent walls/framing change to invalidate cached 3D bore collars. */
   framingRevision: z.number().int().min(0).optional(),
 })
@@ -156,7 +158,7 @@ export function buildPlumbingPipeRunGeometry(
     })
   }
 
-  return buildPipeRunCad({
+  const group = buildPipeRunCad({
     id: node.id,
     path: node.path,
     system: node.system as PlumbingSystem,
@@ -165,6 +167,41 @@ export function buildPlumbingPipeRunGeometry(
     hasCleanout: node.hasCleanout,
     penetrations,
   })
+
+  // Sub-Slab X-Ray Ground Visibility: render ONLY below-grade pipe segments/fittings (maxY < 0.04 m)
+  // through Pascal's opaque y=0 ground plane and floor slab so above-grade risers & bore collars stay
+  // properly depth-tested behind opaque walls and cabinets.
+  const hasBelowGradePoint = node.path.some((p) => p[1] < -0.005)
+  if (node.xraySubSlab && hasBelowGradePoint && node.system !== 'dwv-vent') {
+    const isDarkDwv =
+      node.system === 'dwv-drain' && (node.material === 'abs-dwv' || node.material === 'cast-iron')
+    group.updateMatrixWorld(true)
+    const meshBox = new Box3()
+    group.traverse((obj) => {
+      if (!(obj instanceof Mesh)) return
+      meshBox.setFromObject(obj)
+      if (!Number.isFinite(meshBox.max.y) || meshBox.max.y >= 0.04) return
+      obj.renderOrder = 30
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      const cloned = mats.map((m) => {
+        if (!(m instanceof MeshStandardMaterial)) return m
+        const next = m.clone()
+        next.depthTest = false
+        next.depthWrite = false
+        next.transparent = true
+        next.opacity = 0.92
+        if (isDarkDwv) {
+          next.emissive.setHex(0x38bdf8)
+          next.emissiveIntensity = 0.28
+        }
+        next.needsUpdate = true
+        return next
+      })
+      obj.material = Array.isArray(obj.material) ? cloned : cloned[0]!
+    })
+  }
+
+  return group
 }
 
 export function buildPlumbingPipeRunFloorplan(
@@ -268,6 +305,7 @@ export const plumbingPipeRunRenderDefinition: NodeDefinition<typeof PlumbingPipe
     isHorizontalSanTee: false,
     isMainVentStack: false,
     showFramingPenetrations: true,
+    xraySubSlab: false,
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },
@@ -285,6 +323,7 @@ export const plumbingPipeRunRenderDefinition: NodeDefinition<typeof PlumbingPipe
       n.nominalSize,
       n.hasCleanout,
       n.showFramingPenetrations,
+      n.xraySubSlab ?? false,
       n.wallId ?? null,
       n.framingRevision ?? 0,
     ]),

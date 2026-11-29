@@ -511,7 +511,7 @@ try {
   await setBanner('1 / 5 · Furnished Ranch: Real-World Kohler Toilet, Double Vanity, Kitchen Sink, Gas Range & Fridge')
   await captureFrames(18, 90, '01_before_autopop', true)
 
-  await setBanner('1 / 5 · One-Click IPC Auto-Populate: Water Lines, Sloped DWV, Ice Maker, Gas & Dryer Vent')
+  await setBanner('1 / 5 · One-Click IPC Auto-Populate: Wall-Concealed PEX, DWV, Gas & Dryer Vent')
   await smoothClickButton('Auto-Populate Plumbing', false, 6, 26, '02_after_autopop')
 
   // Demonstrate System Layer toggles (briefly isolate PEX & DWV)
@@ -521,13 +521,13 @@ try {
 
   // ─── CHAPTER 2: Low Walls + X-Ray Sub-Slab 1/4"/ft Gravity DWV Orbit + 2D ──
   console.log('Recording Chapter 2: Low Walls + X-Ray Sub-Slab 1/4"/ft Gravity DWV Orbit & 2D Plan...')
-  await setBanner('2 / 5 · Low Walls Mode: Rough-In Stub-Outs Linked to Real-World Fixtures (Zero Z-Fighting)')
+  await setBanner('2 / 5 · Low Walls Mode: Wall-Cavity Risers & Rough-In Stub-Outs Behind Real Fixtures')
   await smoothClickButton('Low Walls', true, 5, 16, '03_low_walls')
   await dragOrbit(initCanvasCenter.cx + 40, initCanvasCenter.cy, -120, -10, 10, 'right', '03b_low_walls_orbit')
   await captureFrames(8, 90, undefined, true)
 
-  // X-Ray Plumbing: peel away walls & floor slab and zoom in cleanly so EVERY sloped 1/4"/ft below-floor ABS DWV drain & sewer exit is razor-sharp!
-  await setBanner('2 / 5 · X-Ray Plumbing: 1/4"/ft Sloped ABS Drains, Red/Blue PEX & 3" Building Drain to Grade')
+  // X-Ray Plumbing: peel away walls & floor slab and auto-enable Sub-Slab Drains (X-Ray Ground) so EVERY sloped 1/4"/ft below-floor ABS DWV drain & sewer exit glows cleanly through the ground plane!
+  await setBanner('2 / 5 · X-Ray Plumbing + Sub-Slab X-Ray Ground: 1/4"/ft Sloped ABS Drains & 3" Building Drain')
   await smoothClickButton('X-Ray Plumbing', true, 5, 16, '03c_xray_plumbing')
 
   await page.mouse.move(initCanvasCenter.cx, initCanvasCenter.cy)

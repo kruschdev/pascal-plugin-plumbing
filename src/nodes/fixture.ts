@@ -77,7 +77,7 @@ export const PlumbingFixtureNode = BaseNode.extend({
   electricalDemand: ElectricalDemandSchema.nullable().optional(),
   furnishingSourceId: z.string().optional(),
   catalogSku: z.string().optional(),
-  roughInOnly: z.boolean().optional(),
+  roughInOnly: z.boolean().default(false),
 })
 
 export type PlumbingFixtureNode = z.infer<typeof PlumbingFixtureNode>
@@ -155,6 +155,18 @@ export function buildPlumbingFixtureFloorplan(
   const baseStroke = node.fixtureKind === 'hose-bibb' ? '#2563eb' : '#0ea5e9'
   const stroke = selected && view?.palette ? view.palette.selectedStroke : baseStroke
 
+  if (node.roughInOnly) {
+    // Compact 2D rough-in port marker when linked to a placed catalog/furnishing SKU (avoids drawing double footprints)
+    const r = 0.08
+    const children: FloorplanGeometry[] = [
+      { kind: 'circle', cx, cy: cz, r, fill: baseStroke, fillOpacity: 0.18, stroke, strokeWidth: 0.018 },
+      { kind: 'line', x1: cx - r, y1: cz, x2: cx + r, y2: cz, stroke, strokeWidth: 0.014 },
+      { kind: 'line', x1: cx, y1: cz - r, x2: cx, y2: cz + r, stroke, strokeWidth: 0.014 },
+    ]
+    if (selected) children.push({ kind: 'move-handle', point: [cx, cz] })
+    return { kind: 'group', children }
+  }
+
   const p0 = rotateLocal2D(cx, cz, -hw, -hd, rot)
   const p1 = rotateLocal2D(cx, cz, hw, -hd, rot)
   const p2 = rotateLocal2D(cx, cz, hw, hd, rot)
@@ -207,6 +219,7 @@ export const plumbingFixtureRenderDefinition: NodeDefinition<typeof PlumbingFixt
     hasVacuumBreaker: false,
     hasPTrap: true,
     electricalDemand: getFixtureElectricalDemand('lavatory'),
+    roughInOnly: false,
   }),
   capabilities: {
     selectable: { hitVolume: 'bbox' },
