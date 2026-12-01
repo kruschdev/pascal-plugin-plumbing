@@ -10,8 +10,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url))
-const assetsDir = path.join(rootDir, 'assets')
-const outImg = process.argv[2] ?? path.join(assetsDir, 'social-preview.png')
+const resolvedRoot = path.resolve(rootDir)
+const resolvedTmp = path.resolve(os.tmpdir())
+const assetsDir = path.resolve(resolvedRoot, 'assets')
+const outImg = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(assetsDir, 'social-preview.png')
+if (
+  outImg !== resolvedRoot &&
+  !outImg.startsWith(`${resolvedRoot}${path.sep}`) &&
+  !outImg.startsWith(`${resolvedTmp}${path.sep}`)
+) {
+  throw new Error(`Refusing to write social preview outside project root or tmpdir: ${outImg}`)
+}
 
 const toDataUri = (filePath: string): string => {
   if (!fs.existsSync(filePath)) return ''
@@ -246,26 +255,36 @@ const html = `<!doctype html>
 </body>
 </html>`
 
-const tmpHtml = path.join(os.tmpdir(), 'pascal_plumbing_social_preview.html')
+const tmpHtml = path.resolve(os.tmpdir(), 'pascal_plumbing_social_preview.html')
 fs.writeFileSync(tmpHtml, html)
 
 const chromeBin = process.env.CHROME_BIN || '/usr/bin/google-chrome'
-const proc = Bun.spawn(
-  [
-    chromeBin,
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu-sandbox',
-    '--window-size=1280,640',
-    `--screenshot=${outImg}`,
-    `file://${tmpHtml}`,
-  ],
-  { stdout: 'ignore', stderr: 'pipe' },
-)
-const code = await proc.exited
-fs.rmSync(tmpHtml, { force: true })
+let proc: Bun.Subprocess<'ignore', 'ignore', 'pipe'> | null = null
+let code = -1
+let stderrText = ''
+try {
+  proc = Bun.spawn(
+    [
+      chromeBin,
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu-sandbox',
+      '--window-size=1280,640',
+      `--screenshot=${outImg}`,
+      `file://${tmpHtml}`,
+    ],
+    { stdout: 'ignore', stderr: 'pipe' },
+  )
+  code = await proc.exited
+  stderrText = proc.stderr ? await new Response(proc.stderr).text() : ''
+} finally {
+  try {
+    proc?.kill('SIGKILL')
+  } catch {}
+  fs.rmSync(tmpHtml, { force: true })
+}
 if (code !== 0 || !fs.existsSync(outImg)) {
-  console.error('Social preview render failed:', await new Response(proc.stderr).text())
+  console.error('Social preview render failed:', stderrText)
   process.exit(1)
 }
 console.log(`Rendered social preview (${Math.round(fs.statSync(outImg).size / 1024)} KB) at ${outImg}`)

@@ -3,6 +3,8 @@
  */
 
 import type { ParametricDescriptor } from '@pascal-app/core'
+import { getEquipmentElectricalDemand, getFixtureElectricalDemand } from '../ipc/framing-interop'
+import { type EquipmentKind, FIXTURE_SPECS, type FixtureKind, round2 } from '../ipc/tables'
 import { EquipmentKindEnum, type PlumbingEquipmentNode } from './equipment'
 import { FixtureKindEnum, PipeNominalSizeEnum, type PlumbingFixtureNode } from './fixture'
 import { ManifoldKindEnum, type PlumbingManifoldNode } from './manifold'
@@ -29,6 +31,40 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
       ],
     },
   ],
+  derive: (next, patch, previous) => {
+    const kind = next.equipmentKind as EquipmentKind
+    const kindChanged =
+      'equipmentKind' in patch &&
+      patch.equipmentKind !== undefined &&
+      (!previous || patch.equipmentKind !== previous.equipmentKind)
+    const wattsChanged = 'watts' in patch && typeof patch.watts === 'number'
+
+    if (kindChanged && !wattsChanged) {
+      const demand = getEquipmentElectricalDemand(kind)
+      const defaultGasBtuh =
+        kind === 'water-heater-tank-gas'
+          ? 40000
+          : kind === 'water-heater-tankless-gas'
+            ? 199000
+            : 0
+      return {
+        watts: demand?.loadVa ?? 0,
+        electricalDemand: demand,
+        ...(!('gasBtuh' in patch) ? { gasBtuh: defaultGasBtuh } : {}),
+      }
+    }
+
+    if (kindChanged || wattsChanged) {
+      const customWatts = typeof next.watts === 'number' && next.watts > 0 ? next.watts : undefined
+      const demand = getEquipmentElectricalDemand(kind, customWatts)
+      return {
+        watts: demand ? (customWatts ?? demand.loadVa) : (wattsChanged ? next.watts : 0),
+        electricalDemand: demand,
+      }
+    }
+
+    return {}
+  },
 }
 
 export const plumbingManifoldParametrics: ParametricDescriptor<PlumbingManifoldNode> = {
@@ -63,6 +99,46 @@ export const plumbingFixtureParametrics: ParametricDescriptor<PlumbingFixtureNod
       ],
     },
   ],
+  derive: (next, patch, previous) => {
+    const kind = next.fixtureKind as FixtureKind
+    const spec = FIXTURE_SPECS[kind]
+    const kindChanged =
+      'fixtureKind' in patch &&
+      patch.fixtureKind !== undefined &&
+      (!previous || patch.fixtureKind !== previous.fixtureKind)
+
+    if (kindChanged && spec) {
+      const wsfuCold = 'wsfuCold' in patch ? next.wsfuCold : spec.wsfuCold
+      const wsfuHot = 'wsfuHot' in patch ? next.wsfuHot : spec.wsfuHot
+      const wsfuTotal =
+        'wsfuTotal' in patch
+          ? next.wsfuTotal
+          : 'wsfuCold' in patch || 'wsfuHot' in patch
+            ? round2(wsfuCold + wsfuHot)
+            : spec.wsfuTotal
+      return {
+        ...(!('dfu' in patch) ? { dfu: spec.dfuIpc } : {}),
+        wsfuCold,
+        wsfuHot,
+        wsfuTotal,
+        ...(!('trapSize' in patch) ? { trapSize: spec.minTrapIn } : {}),
+        ...(!('drainSize' in patch) ? { drainSize: spec.minDrainIn } : {}),
+        ...(!('ventSize' in patch) ? { ventSize: spec.minVentIn } : {}),
+        ...(!('supplySize' in patch) ? { supplySize: spec.supplySizeIn } : {}),
+        ...(!('hasPTrap' in patch) ? { hasPTrap: spec.needsPTrap } : {}),
+        ...(!('hasVacuumBreaker' in patch) ? { hasVacuumBreaker: kind === 'hose-bibb' } : {}),
+        electricalDemand: getFixtureElectricalDemand(kind),
+      }
+    }
+
+    if (('wsfuCold' in patch || 'wsfuHot' in patch) && !('wsfuTotal' in patch)) {
+      return {
+        wsfuTotal: round2(next.wsfuCold + next.wsfuHot),
+      }
+    }
+
+    return {}
+  },
 }
 
 export const plumbingPipeRunParametrics: ParametricDescriptor<PlumbingPipeRunNode> = {

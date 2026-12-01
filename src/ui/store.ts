@@ -11,7 +11,6 @@ import type {
   CodeEdition,
   FoundationType,
   OccupancyType,
-  PlumbingSystem,
   SupplyTopology,
 } from '../ipc/tables'
 
@@ -41,7 +40,6 @@ type PlumbingUiState = {
   activeTab: PlumbingScheduleTab
   manifoldViewMode: ManifoldCutawayViewMode
   selectedManifoldId: string | null
-  hiddenSystems: Readonly<Record<PlumbingSystem, boolean>>
   setOccupancy: (v: OccupancyType) => void
   setCodeEdition: (v: CodeEdition) => void
   setSupplyTopology: (v: SupplyTopology) => void
@@ -61,7 +59,6 @@ type PlumbingUiState = {
   setActiveTab: (v: PlumbingScheduleTab) => void
   setManifoldViewMode: (v: ManifoldCutawayViewMode) => void
   setSelectedManifoldId: (id: string | null) => void
-  toggleSystemVisibility: (sys: PlumbingSystem) => void
 }
 
 export const usePlumbingUi = create<PlumbingUiState>((set) => ({
@@ -78,16 +75,6 @@ export const usePlumbingUi = create<PlumbingUiState>((set) => ({
   activeTab: 'fixtures',
   manifoldViewMode: 'wet-wall-cutaway',
   selectedManifoldId: null,
-  hiddenSystems: {
-    'cold-water': false,
-    'hot-water': false,
-    'hot-recirc': false,
-    'dwv-drain': false,
-    'dwv-vent': false,
-    'fuel-gas': false,
-    condensate: false,
-    'dryer-vent': false,
-  },
   setOccupancy: (occupancy) => set({ occupancy }),
   setCodeEdition: (codeEdition) => set({ codeEdition }),
   setSupplyTopology: (supplyTopology) => set({ supplyTopology }),
@@ -108,8 +95,4 @@ export const usePlumbingUi = create<PlumbingUiState>((set) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   setManifoldViewMode: (manifoldViewMode) => set({ manifoldViewMode }),
   setSelectedManifoldId: (selectedManifoldId) => set({ selectedManifoldId }),
-  toggleSystemVisibility: (sys) =>
-    set((s) => ({
-      hiddenSystems: { ...s.hiddenSystems, [sys]: !s.hiddenSystems[sys] },
-    })),
 }))

@@ -34,7 +34,13 @@ import {
   routeInLegalCavities,
   segmentIntersectsAabb3,
 } from '@kruschdev/pascal-mep-kernel'
-import { type SceneNodeLike, type Vec3, belongsToLevel } from './framing-interop'
+import {
+  type SceneNodeLike,
+  type Vec3,
+  belongsToLevel,
+  computePipeFramingPenetrations,
+  extractBonesPlumbingContext,
+} from './framing-interop'
 import { IPC_RULE_THRESHOLDS } from './rules'
 import { getMinRequiredDrainSlopeInPerFt } from './sizing'
 import {
@@ -1290,11 +1296,13 @@ export function routeDwvDrainRun(params: {
       const isLast = i === horizWaypoints.length - 1
       if (!isLast && leg < 0.15) continue
       curY -= leg * slopeRatio
-      const y = isLast ? Math.min(to[1], curY) : curY
-      pts.push([wx, y, wz])
+      pts.push([wx, curY, wz])
+      if (isLast && to[1] < curY - 0.008) {
+        pts.push([wx, to[1], wz])
+        curY = to[1]
+      }
       curX = wx
       curZ = wz
-      curY = y
     }
     return cleanPath(pts)
   }
@@ -1544,6 +1552,31 @@ export function routeVentRun(params: {
     return cleanPath(pts)
   }
 
+  const ventWalls =
+    nominalSize && cavityContext?.nodes
+      ? extractWallSegments(cavityContext.nodes, cavityContext.levelId ?? null)
+      : []
+  const ventBones =
+    ventWalls.length > 0 && cavityContext?.nodes
+      ? extractBonesPlumbingContext(cavityContext.nodes, cavityContext.levelId ?? null)
+      : null
+  const countIllegalStudBores = (cand: ReadonlyArray<Vec3>): number => {
+    if (!nominalSize || ventWalls.length === 0) return 0
+    const pens = computePipeFramingPenetrations({
+      pipeRunId: 'vent_probe',
+      path: cand,
+      pipeSize: nominalSize,
+      material,
+      walls: ventWalls,
+      bonesContext: ventBones,
+    })
+    let bad = 0
+    for (const p of pens) {
+      if (p.memberKind === 'stud' && !p.codeCompliant) bad += 1
+    }
+    return bad
+  }
+
   const primary = buildVentCandidate([
     [stackPoint[0], from[2]],
     [stackPoint[0], stackPoint[1]],
@@ -1553,6 +1586,7 @@ export function routeVentRun(params: {
   let bestBoundsViolation =
     exceedsEnvelopeXZ(primary, env) || exceedsConcaveFootprint(primary, cavityContext, checkFootprint)
   let bestRoofViolation = exceedsRoofPlane(primary, pipeRadiusM, maxRoofYAt)
+  let bestStudBores = countIllegalStudBores(primary)
   let bestTieInY = tieInHeightM
   let detoured = false
 
@@ -1601,13 +1635,17 @@ export function routeVentRun(params: {
             !exceedsEnvelopeXZ(cand, wallEnv) &&
             !exceedsConcaveFootprint(cand, cavityContext, checkFootprint) &&
             !exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt) &&
+            countIllegalStudBores(cand) === 0 &&
             detectPlumbingClashes(cand, obstacles, pipeRadiusM).length === 0
           ) {
-            if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) detoured = true
+            if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation || bestStudBores > 0) {
+              detoured = true
+            }
             bestPath = cand
             bestClashes = []
             bestBoundsViolation = false
             bestRoofViolation = false
+            bestStudBores = 0
             bestTieInY = cand[cand.length - 1]![1]
             adoptedWallVent = true
             break
@@ -1621,7 +1659,7 @@ export function routeVentRun(params: {
     buildingBounds && hasCavityScene(cavityContext)
       ? resolveAllowedEnvelope(buildingBounds, from, stackPoint, -0.05)
       : env
-  if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) {
+  if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation || bestStudBores > 0) {
     const tryVent = (cand: Vec3[], tieY: number): boolean => {
       const boundsViol =
         exceedsEnvelopeXZ(cand, ventDetourEnv) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
@@ -1629,19 +1667,34 @@ export function routeVentRun(params: {
       if (boundsViol && !bestBoundsViolation) return false
       if (roofViol && !bestRoofViolation && boundsViol === bestBoundsViolation) return false
       const c = detectPlumbingClashes(cand, obstacles, pipeRadiusM)
+      if (
+        boundsViol === bestBoundsViolation &&
+        roofViol === bestRoofViolation &&
+        c.length > bestClashes.length
+      ) {
+        return false
+      }
+      const studBores = countIllegalStudBores(cand)
       const better =
         (bestBoundsViolation && !boundsViol) ||
         (boundsViol === bestBoundsViolation && bestRoofViolation && !roofViol) ||
-        (boundsViol === bestBoundsViolation && roofViol === bestRoofViolation && c.length < bestClashes.length)
+        (boundsViol === bestBoundsViolation &&
+          roofViol === bestRoofViolation &&
+          c.length < bestClashes.length) ||
+        (boundsViol === bestBoundsViolation &&
+          roofViol === bestRoofViolation &&
+          c.length === bestClashes.length &&
+          studBores < bestStudBores)
       if (better) {
         bestPath = cand
         bestClashes = c
         bestBoundsViolation = boundsViol
         bestRoofViolation = roofViol
+        bestStudBores = studBores
         bestTieInY = tieY
         detoured = true
       }
-      return bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation
+      return bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation && bestStudBores === 0
     }
 
     const edgePad = pipeRadiusM + 0.07
@@ -1668,6 +1721,11 @@ export function routeVentRun(params: {
     const pushTieY = (y: number, minFloorY = ipcMinVentY) => {
       if (!Number.isFinite(y) || y < minFloorY || y > maxAtticTieY) return
       if (!tieYs.some((v) => Math.abs(v - y) < 0.02)) tieYs.push(y)
+    }
+    if (bestStudBores > 0) {
+      const minVentWallH = ventWalls.length > 0 ? Math.min(...ventWalls.map((w) => w.heightM)) : ceilingHeightM
+      pushTieY(minVentWallH - 0.055)
+      pushTieY(ceilingHeightM - 0.055)
     }
     if (elevatedHits.length > 0) {
       const aboveHit = Math.max(...elevatedHits.map((o) => o.box.maxY)) + pipeRadiusM + 0.05
@@ -1723,6 +1781,69 @@ export function routeVentRun(params: {
       const candidates: Array<Array<readonly [number, number]>> = [
         [[stackPoint[0], sz], [stackPoint[0], stackPoint[1]]],
         [[sx, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[stackPoint[0] + 0.16, sz], [stackPoint[0] + 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[stackPoint[0] - 0.16, sz], [stackPoint[0] - 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[sx, sz + 0.16], [stackPoint[0] + 0.16, sz + 0.16], [stackPoint[0] + 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[sx, sz - 0.16], [stackPoint[0] - 0.16, sz - 0.16], [stackPoint[0] - 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[sx, sz + 0.16], [stackPoint[0] - 0.16, sz + 0.16], [stackPoint[0] - 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        [[sx, sz - 0.16], [stackPoint[0] + 0.16, sz - 0.16], [stackPoint[0] + 0.16, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
+        // Corner-stack open-stud-bay entry: step ±0.16m off both axes so final 16cm stub stays inside a single stud bay away from corner walls
+        ...([0.16, -0.16] as const).flatMap((ox) =>
+          ([0.16, -0.16] as const).flatMap((oz): Array<Array<readonly [number, number]>> => [
+            [
+              [stackPoint[0] + ox, sz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1]],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx, sz + oz],
+              [stackPoint[0] + ox, sz + oz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx, sz + oz],
+              [stackPoint[0] + ox, sz + oz],
+              [stackPoint[0] + ox, stackPoint[1]],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx + ox, sz],
+              [sx + ox, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1]],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx + ox, sz],
+              [sx + ox, stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx + ox, sz + oz],
+              [stackPoint[0] + ox, sz + oz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1] + oz],
+              [stackPoint[0], stackPoint[1]],
+            ],
+            [
+              [sx + ox, sz + oz],
+              [sx + ox, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1] + oz],
+              [stackPoint[0] + ox, stackPoint[1]],
+              [stackPoint[0], stackPoint[1]],
+            ],
+          ]),
+        ),
         [[stackPoint[0], sz + 0.55], [stackPoint[0], stackPoint[1]]],
         [[stackPoint[0], sz - 0.55], [stackPoint[0], stackPoint[1]]],
         [[sx + 0.55, stackPoint[1]], [stackPoint[0], stackPoint[1]]],
@@ -1735,13 +1856,16 @@ export function routeVentRun(params: {
         for (const wp of candidates) {
           if (tryVent(buildVentCandidate(wp, tieY, jog), tieY)) break
         }
-        if (bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation) break
+        if (bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation && bestStudBores === 0) break
       }
-      if (bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation) break
+      if (bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation && bestStudBores === 0) break
     }
 
     // Layer 2 — Legal-Space-First Cavity Rescue (non-descending-vent, IPC 905.5 & 905.2)
-    if ((bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation) && hasCavityScene(cavityContext)) {
+    if (
+      (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation || bestStudBores > 0) &&
+      hasCavityScene(cavityContext)
+    ) {
       const cavityTargetY =
         cavityContext?.graph &&
         (!maxRoofYAt ||
@@ -1871,12 +1995,15 @@ export function routePressurizedPipeRun(params: {
     return cleanPath(pts)
   }
 
-  const fromWallSnap = hasCavityScene(cavityContext)
-    ? resolveBackingWallSnap(from, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
-    : null
-  const toWallSnap = hasCavityScene(cavityContext)
-    ? resolveBackingWallSnap(to, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
-    : null
+  const skipMidWallLargeSnap = pipeRadiusM > 0.035 && routingPlaneY > 0.05 && routingPlaneY < 1.8
+  const fromWallSnap =
+    hasCavityScene(cavityContext) && !skipMidWallLargeSnap
+      ? resolveBackingWallSnap(from, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
+      : null
+  const toWallSnap =
+    hasCavityScene(cavityContext) && !skipMidWallLargeSnap
+      ? resolveBackingWallSnap(to, cavityContext, obstacles, pipeRadiusM, buildingBounds, checkFootprint, 1.05)
+      : null
   const wallFromJog: readonly [number, number] | undefined = fromWallSnap
     ? [fromWallSnap[0], fromWallSnap[2]]
     : undefined

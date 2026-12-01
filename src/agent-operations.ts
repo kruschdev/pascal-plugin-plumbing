@@ -624,6 +624,10 @@ export const plumbingAgentOperations = {
       })
       const created: Array<{ node: AnyNode; parentId: string }> = []
       const simulated: Record<string, SceneNodeLike> = { ...origRecord }
+      const replacedPipeIds = sync.replacedPipeIds ?? []
+      for (const delId of replacedPipeIds) {
+        delete simulated[delId]
+      }
       const eqList = sync.fullPlan ? sync.fullPlan.equipment : []
       const manList = sync.fullPlan ? sync.fullPlan.manifolds : []
       for (const eq of eqList) {
@@ -669,7 +673,10 @@ export const plumbingAgentOperations = {
           bonesAnchorsUsed: sync.fullPlan?.bonesAnchorsUsed ?? [],
           audit,
         },
-        changes: { create: created },
+        changes: {
+          ...(replacedPipeIds.length > 0 ? { delete: replacedPipeIds } : {}),
+          create: created,
+        },
       }
     }
 
@@ -781,11 +788,16 @@ export const plumbingAgentOperations = {
 
   plumbing_calculate_loads: (
     nodes: SceneNodes,
-    input: { codeEdition?: CodeEdition; occupancy?: OccupancyType },
+    input: {
+      codeEdition?: CodeEdition
+      occupancy?: OccupancyType
+      supplyMaterial?: 'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc'
+    },
   ) => {
     const schedule = buildPlumbingSchedule(asRecord(nodes), {
       codeEdition: input.codeEdition ?? 'IPC-2021',
       occupancy: input.occupancy ?? 'residential',
+      ...(input.supplyMaterial ? { supplyMaterial: input.supplyMaterial } : {}),
     })
     return {
       result: {

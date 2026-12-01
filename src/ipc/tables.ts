@@ -769,9 +769,12 @@ export function getPipeOuterDiameterM(size: PipeNominalSize, material: PipeMater
 }
 
 /**
- * RFC 4180 CSV field escaping (handles commas, double quotes, LF, and CR).
+ * RFC 4180 CSV field escaping with spreadsheet formula-injection neutralization.
  */
 export function csvEscape(v: string | number): string {
-  const s = String(v)
+  let s = String(v)
+  if (typeof v === 'string' && v !== '-' && /^(?:[=+\-@\t]|\s+[=+\-@])/.test(s)) {
+    s = `'${s}`
+  }
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }

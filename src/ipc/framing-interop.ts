@@ -310,7 +310,7 @@ export type BonesPlumbingContext = {
   /** Authoritative stud cavity depth in inches from Priority #1 `structural:assembly` (`5.5` for 2x6, `3.5` for 2x4). */
   defaultStudDepthIn?: number
   framingSystem: 'lumber' | 'lgs'
-  floorSystem?: 'dimensional' | 'tji-ijoist' | 'open-web-truss'
+  floorSystem?: 'dimensional' | 'tji-ijoist' | 'open-web-truss' | 'slab-on-grade'
   wallRules: ReadonlyMap<string, BonesWallRule>
   waterHeaterAnchor: BonesPlumbingServiceAnchor | null
   waterEntryAnchor: BonesPlumbingServiceAnchor | null
@@ -416,7 +416,8 @@ export function extractBonesPlumbingContext(
   const floorSystem =
     structuralNode?.floorSystem === 'tji-ijoist' ||
     structuralNode?.floorSystem === 'open-web-truss' ||
-    structuralNode?.floorSystem === 'dimensional'
+    structuralNode?.floorSystem === 'dimensional' ||
+    structuralNode?.floorSystem === 'slab-on-grade'
       ? structuralNode.floorSystem
       : undefined
   const wallRules = new Map<string, BonesWallRule>()

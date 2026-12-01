@@ -242,6 +242,20 @@ const donePromise = new Promise<void>((r) => {
 })
 let savedCount = 0
 
+const threeRoot = path.resolve(rootDir, 'node_modules', 'three')
+const cadRoot = path.resolve(cadDir)
+const thumbRoot = path.resolve(thumbDir)
+
+function resolveContainedPath(baseDir: string, unsafeRel: string): string | null {
+  try {
+    const decoded = decodeURIComponent(unsafeRel).replace(/^[/\\]+/, '')
+    const resolved = path.resolve(baseDir, decoded)
+    return resolved === baseDir || resolved.startsWith(`${baseDir}${path.sep}`) ? resolved : null
+  } catch {
+    return null
+  }
+}
+
 const server = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
@@ -251,26 +265,26 @@ const server = Bun.serve({
       return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
     }
     if (url.pathname.startsWith('/three/')) {
-      const rel = url.pathname.slice('/three/'.length)
-      const full = path.join(rootDir, 'node_modules', 'three', rel)
-      if (fs.existsSync(full)) {
+      const full = resolveContainedPath(threeRoot, url.pathname.slice('/three/'.length))
+      if (full && fs.existsSync(full) && fs.statSync(full).isFile()) {
         return new Response(Bun.file(full), {
           headers: { 'content-type': 'application/javascript; charset=utf-8' },
         })
       }
     }
     if (url.pathname.startsWith('/cad/')) {
-      const rel = url.pathname.slice('/cad/'.length)
-      const full = path.join(cadDir, rel)
-      if (fs.existsSync(full)) {
+      const full = resolveContainedPath(cadRoot, url.pathname.slice('/cad/'.length))
+      if (full && fs.existsSync(full) && fs.statSync(full).isFile()) {
         return new Response(Bun.file(full))
       }
     }
     if (url.pathname.startsWith('/save-thumb/') && req.method === 'POST') {
       const slug = url.pathname.slice('/save-thumb/'.length).replace(/[^a-z0-9-]/g, '')
+      const outThumb = slug ? resolveContainedPath(thumbRoot, `${slug}.png`) : null
+      if (!outThumb) return new Response('Invalid slug', { status: 400 })
       const dataUrl = await req.text()
       const b64 = dataUrl.replace(/^data:image\/png;base64,/, '')
-      fs.writeFileSync(path.join(thumbDir, `${slug}.png`), Buffer.from(b64, 'base64'))
+      fs.writeFileSync(outThumb, Buffer.from(b64, 'base64'))
       savedCount += 1
       return new Response('ok')
     }
@@ -283,7 +297,7 @@ const server = Bun.serve({
   },
 })
 
-const outSheet = path.join(rootDir, 'assets', 'cad-material-catalog.png')
+const outSheet = path.resolve(rootDir, 'assets', 'cad-material-catalog.png')
 const chromeBin = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 const angleBackend = process.env.CHROME_ANGLE_BACKEND || 'gl-egl'
 const chromeArgs = [
@@ -301,21 +315,29 @@ const chromeArgs = [
   `http://127.0.0.1:${server.port}/`,
 ]
 
-const proc = Bun.spawn(chromeArgs, {
-  stdout: 'ignore',
-  stderr: 'pipe',
-})
-const exitCode = await proc.exited
-const stderrText = await new Response(proc.stderr).text()
+let proc: Bun.Subprocess<'ignore', 'ignore', 'pipe'> | null = null
+let exitCode = -1
+let stderrText = ''
+try {
+  proc = Bun.spawn(chromeArgs, {
+    stdout: 'ignore',
+    stderr: 'pipe',
+  })
+  exitCode = await proc.exited
+  stderrText = proc.stderr ? await new Response(proc.stderr).text() : ''
+  if (doneReceived) {
+    await donePromise
+  }
+} finally {
+  try {
+    proc?.kill('SIGKILL')
+  } catch {}
+  server.stop(true)
+}
 
-server.stop(true)
 if (exitCode !== 0 || !fs.existsSync(outSheet)) {
   console.error('Chrome render failed:', stderrText)
   process.exit(1)
-}
-
-if (doneReceived) {
-  await donePromise
 }
 if (savedCount !== catalog.items.length) {
   throw new Error(

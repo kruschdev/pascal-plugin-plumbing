@@ -12,6 +12,8 @@ import {
 } from './framing-interop'
 import { polylineLengthM } from './routing'
 import {
+  type FuelGasGraphSegment,
+  computeFuelGasDevelopedLengths,
   sizeBuildingDrain,
   sizeFuelGasPipe,
   sizeSupplyPipe,
@@ -115,11 +117,19 @@ export function resolveNodeElectricalDemand(n: SceneNodeLike): ElectricalPowerDe
   const raw = n.electricalDemand as Partial<ElectricalPowerDemand> | undefined
 
   if (n.type === 'plumbing:equipment' && typeof n.equipmentKind === 'string') {
-    const expected = getEquipmentElectricalDemand(
-      n.equipmentKind as EquipmentKind,
-      typeof n.watts === 'number' && n.watts > 0 ? n.watts : undefined,
-    )
-    if (!expected) return null
+    const kind = n.equipmentKind as EquipmentKind
+    const base = getEquipmentElectricalDemand(kind)
+    if (!base) return null
+    const rawWatts = typeof n.watts === 'number' && n.watts > 0 ? n.watts : undefined
+    const withRawWatts = rawWatts ? getEquipmentElectricalDemand(kind, rawWatts) : base
+    const labelMatchesKind =
+      typeof raw?.label === 'string' &&
+      (raw.label === base.label || raw.label === withRawWatts?.label)
+    const isStaleWatts =
+      rawWatts !== undefined &&
+      !labelMatchesKind &&
+      (rawWatts === raw?.loadVa || rawWatts === 4500)
+    const expected = isStaleWatts ? base : (withRawWatts ?? base)
     if (
       raw &&
       typeof raw === 'object' &&
@@ -346,7 +356,10 @@ export function buildPlumbingSchedule(
       : 'lavatory') as FixtureKind
     const spec = FIXTURE_SPECS[kind]
     const ratedWsfu = getFixtureWsfu(kind, occupancy)
-    const dfu = typeof n.dfu === 'number' ? n.dfu : getFixtureDfu(kind, codeEdition)
+    const dfu =
+      typeof n.dfu === 'number' && n.dfu !== spec.dfuIpc && n.dfu !== spec.dfuUpc
+        ? n.dfu
+        : getFixtureDfu(kind, codeEdition)
     const wsfuCold =
       occupancy === 'commercial'
         ? Math.max(ratedWsfu.cold, typeof n.wsfuCold === 'number' ? n.wsfuCold : 0)
@@ -359,12 +372,16 @@ export function buildPlumbingSchedule(
         : typeof n.wsfuHot === 'number'
           ? n.wsfuHot
           : ratedWsfu.hot
+    const hasCustomBranchWsfu = wsfuCold !== ratedWsfu.cold || wsfuHot !== ratedWsfu.hot
+    const hasDefaultTotalWsfu = n.wsfuTotal === spec.wsfuTotal || n.wsfuTotal === ratedWsfu.total
     const wsfuTotal =
-      occupancy === 'commercial'
-        ? Math.max(ratedWsfu.total, typeof n.wsfuTotal === 'number' ? n.wsfuTotal : 0)
-        : typeof n.wsfuTotal === 'number'
-          ? n.wsfuTotal
-          : ratedWsfu.total
+      hasCustomBranchWsfu && hasDefaultTotalWsfu
+        ? round2(wsfuCold + wsfuHot)
+        : occupancy === 'commercial'
+          ? Math.max(ratedWsfu.total, typeof n.wsfuTotal === 'number' ? n.wsfuTotal : 0)
+          : typeof n.wsfuTotal === 'number'
+            ? n.wsfuTotal
+            : ratedWsfu.total
 
     totalDfu += dfu
     totalWsfuCold += wsfuCold
@@ -397,7 +414,7 @@ export function buildPlumbingSchedule(
   // Group pipe runs by (system, material, nominalSize)
   const pipeMap = new Map<string, PipeSystemSummaryRow>()
   const supplyMatCounts = new Map<'pex-a' | 'pex-b' | 'copper-l' | 'copper-m' | 'cpvc', number>()
-  let longestGasFt = 0
+  const gasGraphSegments: FuelGasGraphSegment[] = []
   let applianceGasBtuh = 0
   let maxPipeGasBtuh = 0
   const countedGasTargetIds = new Set<string>()
@@ -473,7 +490,12 @@ export function buildPlumbingSchedule(
     }
 
     if (system === 'fuel-gas') {
-      longestGasFt = Math.max(longestGasFt, lengthFt)
+      gasGraphSegments.push({
+        id: n.id,
+        lengthFt,
+        ...(typeof n.sourceNodeId === 'string' && n.sourceNodeId ? { sourceNodeId: n.sourceNodeId } : {}),
+        ...(typeof n.targetNodeId === 'string' && n.targetNodeId ? { targetNodeId: n.targetNodeId } : {}),
+      })
       if (material === 'csst') hasCsstGas = true
       if (typeof n.gasBtuh === 'number' && n.gasBtuh > 0) {
         if (n.gasBtuh > maxPipeGasBtuh) maxPipeGasBtuh = n.gasBtuh
@@ -553,7 +575,8 @@ export function buildPlumbingSchedule(
     peakGpm: totalWsfuHot > 0 ? hotPeakDemandGpm : totalWsfu > 0 ? 0 : undefined,
   })
 
-  // Conservative IFGC sizing: whenever CSST is present in the gas network, size against CSST table capacities
+  // Conservative IFGC 402.4.1 sizing: traverse connected gas networks for root-to-most-remote-outlet developed length
+  const longestGasFt = computeFuelGasDevelopedLengths(gasGraphSegments).maxDevelopedLengthFt
   const detectedGasMaterial: 'black-iron' | 'csst' = hasCsstGas ? 'csst' : 'black-iron'
   const gasSizing =
     totalGasBtuh > 0

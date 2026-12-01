@@ -496,6 +496,146 @@ export function sizeFuelGasPipe(params: {
   }
 }
 
+export type FuelGasGraphSegment = {
+  id: string
+  lengthFt: number
+  sourceNodeId?: string
+  targetNodeId?: string
+}
+
+/**
+ * IFGC 402.4.1 (Longest Length Method): traverse connected `fuel-gas` `sourceNodeId -> targetNodeId`
+ * graphs (with cycle guard) to compute each connected gas network's root-to-most-remote-outlet
+ * developed length in feet.
+ */
+export function computeFuelGasDevelopedLengths(
+  segments: ReadonlyArray<FuelGasGraphSegment>,
+): {
+  byRunId: Map<string, number>
+  maxDevelopedLengthFt: number
+} {
+  const byRunId = new Map<string, number>()
+  if (segments.length === 0) return { byRunId, maxDevelopedLengthFt: 0 }
+
+  const segById = new Map<string, FuelGasGraphSegment>()
+  const bySourceNode = new Map<string, string[]>()
+  const byTargetNode = new Map<string, string[]>()
+  const downstream = new Map<string, Set<string>>()
+  const undirected = new Map<string, Set<string>>()
+
+  const linkUndirected = (a: string, b: string) => {
+    if (a === b) return
+    undirected.get(a)?.add(b)
+    undirected.get(b)?.add(a)
+  }
+
+  for (const seg of segments) {
+    segById.set(seg.id, seg)
+    downstream.set(seg.id, new Set())
+    undirected.set(seg.id, new Set())
+    if (seg.sourceNodeId) {
+      const list = bySourceNode.get(seg.sourceNodeId)
+      if (list) list.push(seg.id)
+      else bySourceNode.set(seg.sourceNodeId, [seg.id])
+    }
+    if (seg.targetNodeId) {
+      const list = byTargetNode.get(seg.targetNodeId)
+      if (list) list.push(seg.id)
+      else byTargetNode.set(seg.targetNodeId, [seg.id])
+    }
+  }
+
+  // Group runs sharing a common supply root/manifold or common junction into the same connected network
+  for (const ids of bySourceNode.values()) {
+    for (let i = 1; i < ids.length; i++) linkUndirected(ids[0]!, ids[i]!)
+  }
+  for (const ids of byTargetNode.values()) {
+    for (let i = 1; i < ids.length; i++) linkUndirected(ids[0]!, ids[i]!)
+  }
+
+  // Build directed series edges (node-mediated `a.targetNodeId === b.sourceNodeId` and direct pipe-to-pipe)
+  for (const a of segments) {
+    const out = downstream.get(a.id)!
+    if (a.targetNodeId) {
+      if (segById.has(a.targetNodeId) && a.targetNodeId !== a.id) {
+        out.add(a.targetNodeId)
+        linkUndirected(a.id, a.targetNodeId)
+      }
+      for (const nextId of bySourceNode.get(a.targetNodeId) ?? []) {
+        if (nextId !== a.id) {
+          out.add(nextId)
+          linkUndirected(a.id, nextId)
+        }
+      }
+    }
+    if (a.sourceNodeId && segById.has(a.sourceNodeId) && a.sourceNodeId !== a.id) {
+      downstream.get(a.sourceNodeId)!.add(a.id)
+      linkUndirected(a.sourceNodeId, a.id)
+    }
+  }
+
+  const dagMemo = new Map<string, number>()
+  const longestFrom = (currId: string, visited: Set<string>): { len: number; hitCycle: boolean } => {
+    if (visited.size === 0 && dagMemo.has(currId)) {
+      return { len: dagMemo.get(currId)!, hitCycle: false }
+    }
+    visited.add(currId)
+    const seg = segById.get(currId)!
+    const ownLen = Number.isFinite(seg.lengthFt) && seg.lengthFt > 0 ? seg.lengthFt : 0
+    let maxChild = 0
+    let hitCycle = false
+    for (const nextId of downstream.get(currId) ?? []) {
+      if (visited.has(nextId)) {
+        hitCycle = true
+        continue
+      }
+      if (!hitCycle && dagMemo.has(nextId)) {
+        const cached = dagMemo.get(nextId)!
+        if (cached > maxChild) maxChild = cached
+        continue
+      }
+      const sub = longestFrom(nextId, visited)
+      if (sub.hitCycle) hitCycle = true
+      if (sub.len > maxChild) maxChild = sub.len
+    }
+    visited.delete(currId)
+    const total = ownLen + maxChild
+    if (!hitCycle) dagMemo.set(currId, total)
+    return { len: total, hitCycle }
+  }
+
+  const seenComp = new Set<string>()
+  let maxDevelopedLengthFt = 0
+  for (const seg of segments) {
+    if (seenComp.has(seg.id)) continue
+    const comp: string[] = []
+    const queue: string[] = [seg.id]
+    seenComp.add(seg.id)
+    while (queue.length > 0) {
+      const id = queue.pop()!
+      comp.push(id)
+      for (const nb of undirected.get(id) ?? []) {
+        if (!seenComp.has(nb)) {
+          seenComp.add(nb)
+          queue.push(nb)
+        }
+      }
+    }
+
+    let compLongest = 0
+    for (const id of comp) {
+      const { len } = longestFrom(id, new Set())
+      if (len > compLongest) compLongest = len
+    }
+    for (const id of comp) {
+      byRunId.set(id, compLongest)
+    }
+    if (compLongest > maxDevelopedLengthFt) maxDevelopedLengthFt = compLongest
+  }
+
+  return { byRunId, maxDevelopedLengthFt }
+}
+
 /**
  * IRC M1502.4.5.1 — Clothes dryer exhaust duct maximum equivalent length (35 ft; -5 ft per 90° elbow, -2.5 ft per 45°).
  */

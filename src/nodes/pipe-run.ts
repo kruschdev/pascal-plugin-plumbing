@@ -90,6 +90,19 @@ export const PlumbingPipeRunNode = BaseNode.extend({
 
 export type PlumbingPipeRunNode = z.infer<typeof PlumbingPipeRunNode>
 
+function isFinitePt(p: unknown): p is [number, number, number] {
+  return (
+    Array.isArray(p) &&
+    p.length >= 3 &&
+    typeof p[0] === 'number' &&
+    typeof p[1] === 'number' &&
+    typeof p[2] === 'number' &&
+    Number.isFinite(p[0]) &&
+    Number.isFinite(p[1]) &&
+    Number.isFinite(p[2])
+  )
+}
+
 function normalizeDir(
   a: readonly [number, number, number],
   b: readonly [number, number, number],
@@ -99,26 +112,29 @@ function normalizeDir(
   const dy = (b[1] - a[1]) * sign
   const dz = (b[2] - a[2]) * sign
   const len = Math.hypot(dx, dy, dz)
-  if (len < 1e-5) return [0, 1, 0]
+  if (!Number.isFinite(len) || len < 1e-5) return [0, 1, 0]
   return [dx / len, dy / len, dz / len]
 }
 
 export function getPlumbingPipeRunPorts(node: PlumbingPipeRunNode): NodePort[] {
-  const start = node.path[0]
-  const end = node.path[node.path.length - 1]
-  if (!start || !end) return []
+  const validPath = Array.isArray(node.path) ? node.path.filter(isFinitePt) : []
+  const start = validPath[0]
+  const end = validPath[validPath.length - 1]
+  if (!start || !end || validPath.length < 2) return []
   let second = end
-  for (let i = 1; i < node.path.length; i++) {
-    const p = node.path[i]!
-    if (Math.hypot(p[0] - start[0], p[1] - start[1], p[2] - start[2]) >= 1e-5) {
+  for (let i = 1; i < validPath.length; i++) {
+    const p = validPath[i]!
+    const len = Math.hypot(p[0] - start[0], p[1] - start[1], p[2] - start[2])
+    if (Number.isFinite(len) && len >= 1e-5) {
       second = p
       break
     }
   }
   let prev = start
-  for (let i = node.path.length - 2; i >= 0; i--) {
-    const p = node.path[i]!
-    if (Math.hypot(end[0] - p[0], end[1] - p[1], end[2] - p[2]) >= 1e-5) {
+  for (let i = validPath.length - 2; i >= 0; i--) {
+    const p = validPath[i]!
+    const len = Math.hypot(end[0] - p[0], end[1] - p[1], end[2] - p[2])
+    if (Number.isFinite(len) && len >= 1e-5) {
       prev = p
       break
     }
@@ -142,15 +158,23 @@ export function buildPlumbingPipeRunGeometry(
   node: PlumbingPipeRunNode,
   ctx: GeometryContext,
 ): Group {
+  const validPath = Array.isArray(node.path) ? node.path.filter(isFinitePt) : []
   let penetrations: ReturnType<typeof computePipeFramingPenetrations> = []
-  if (node.showFramingPenetrations && ctx && typeof ctx === 'object' && 'nodes' in ctx && ctx.nodes) {
+  if (
+    validPath.length >= 2 &&
+    node.showFramingPenetrations &&
+    ctx &&
+    typeof ctx === 'object' &&
+    'nodes' in ctx &&
+    ctx.nodes
+  ) {
     const record = ctx.nodes as unknown as Readonly<Record<string, SceneNodeLike>>
     const levelId = resolveNodeLevelId(record, node as unknown as SceneNodeLike) ?? node.parentId ?? null
     const walls = extractWallSegments(record, levelId)
     const bones = extractBonesPlumbingContext(record, levelId)
     penetrations = computePipeFramingPenetrations({
       pipeRunId: node.id,
-      path: node.path,
+      path: validPath,
       pipeSize: node.nominalSize as PipeNominalSize,
       material: node.material as PipeMaterial,
       walls,
@@ -160,7 +184,7 @@ export function buildPlumbingPipeRunGeometry(
 
   const group = buildPipeRunCad({
     id: node.id,
-    path: node.path,
+    path: validPath,
     system: node.system as PlumbingSystem,
     material: node.material as PipeMaterial,
     nominalSize: node.nominalSize as PipeNominalSize,
@@ -171,21 +195,17 @@ export function buildPlumbingPipeRunGeometry(
   // Sub-Slab X-Ray Ground Visibility: render ONLY below-grade pipe segments/fittings (maxY < 0.04 m)
   // through Pascal's opaque y=0 ground plane and floor slab so above-grade risers & bore collars stay
   // properly depth-tested behind opaque walls and cabinets.
-  const hasBelowGradePoint = node.path.some((p) => p[1] < -0.005)
+  const hasBelowGradePoint = validPath.some((p) => p[1] < -0.005)
   if (node.xraySubSlab && hasBelowGradePoint && node.system !== 'dwv-vent') {
     const isDarkDwv =
       node.system === 'dwv-drain' && (node.material === 'abs-dwv' || node.material === 'cast-iron')
     group.updateMatrixWorld(true)
     const meshBox = new Box3()
-    group.traverse((obj) => {
-      if (!(obj instanceof Mesh)) return
-      meshBox.setFromObject(obj)
-      if (!Number.isFinite(meshBox.max.y) || meshBox.max.y >= 0.04) return
-      obj.renderOrder = 30
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
-      const cloned = mats.map((m) => {
-        if (!(m instanceof MeshStandardMaterial)) return m
-        const next = m.clone()
+    const xrayCloneByBase = new Map<MeshStandardMaterial, MeshStandardMaterial>()
+    const getXrayClone = (base: MeshStandardMaterial): MeshStandardMaterial => {
+      let next = xrayCloneByBase.get(base)
+      if (!next) {
+        next = base.clone()
         next.depthTest = false
         next.depthWrite = false
         next.transparent = true
@@ -195,10 +215,39 @@ export function buildPlumbingPipeRunGeometry(
           next.emissiveIntensity = 0.28
         }
         next.needsUpdate = true
-        return next
-      })
-      obj.material = Array.isArray(obj.material) ? cloned : cloned[0]!
+        xrayCloneByBase.set(base, next)
+      }
+      return next
+    }
+    group.traverse((obj) => {
+      if (!(obj instanceof Mesh)) return
+      meshBox.setFromObject(obj)
+      if (!Number.isFinite(meshBox.max.y) || meshBox.max.y >= 0.04) return
+      obj.renderOrder = 30
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((m) =>
+          m instanceof MeshStandardMaterial ? getXrayClone(m) : m,
+        )
+      } else if (obj.material instanceof MeshStandardMaterial) {
+        obj.material = getXrayClone(obj.material)
+      }
     })
+    if (xrayCloneByBase.size > 0) {
+      const stillReferenced = new Set<unknown>()
+      group.traverse((obj) => {
+        if (!(obj instanceof Mesh)) return
+        if (Array.isArray(obj.material)) {
+          for (const m of obj.material) stillReferenced.add(m)
+        } else {
+          stillReferenced.add(obj.material)
+        }
+      })
+      for (const baseMat of xrayCloneByBase.keys()) {
+        if (!stillReferenced.has(baseMat)) {
+          baseMat.dispose()
+        }
+      }
+    }
   }
 
   return group
@@ -213,12 +262,14 @@ export function buildPlumbingPipeRunFloorplan(
   const meta = systemColorMeta(node.system as PlumbingSystem)
   const stroke = selected && view?.palette ? view.palette.selectedStroke : meta.hex
   const children: FloorplanGeometry[] = []
+  const validPath = Array.isArray(node.path) ? node.path.filter(isFinitePt) : []
 
   let drewHorizontal = false
-  for (let i = 0; i < node.path.length - 1; i++) {
-    const a = node.path[i]!
-    const b = node.path[i + 1]!
-    if (Math.hypot(b[0] - a[0], b[2] - a[2]) < 1e-3) continue
+  for (let i = 0; i < validPath.length - 1; i++) {
+    const a = validPath[i]!
+    const b = validPath[i + 1]!
+    const len = Math.hypot(b[0] - a[0], b[2] - a[2])
+    if (!Number.isFinite(len) || len < 1e-3) continue
     drewHorizontal = true
     children.push({
       kind: 'line',
@@ -232,8 +283,8 @@ export function buildPlumbingPipeRunFloorplan(
     })
   }
 
-  const start = node.path[0]
-  if (!drewHorizontal && start && node.path.length >= 2) {
+  const start = validPath[0]
+  if (!drewHorizontal && start && validPath.length >= 2) {
     // Pure vertical pipe stack (e.g., 3"/4" Main Vent Stack): render a visible 2D riser circle + crosshair
     const odM = getPipeOuterDiameterM(node.nominalSize as PipeNominalSize, node.material as PipeMaterial)
     const r = Math.max(0.085, (odM / 2) * 1.6)

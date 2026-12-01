@@ -53,7 +53,6 @@ export function buildManifoldCad(params: {
     manifoldKind,
     portCount,
     viewMode: coverRemoved ? 'open-manifold' : 'enclosure-closed',
-    ports: [],
   })
 }
 
@@ -62,7 +61,7 @@ export function buildManifoldCad(params: {
  * optionally mounted inside an exposed 2x6 wet-wall framing cutaway with active hot/cold
  * home-run PEX loops, brass quarter-turn ball valves, nail plates, and adjacent 3" PVC stack.
  */
-export function buildWiredManifoldCutawayCad(params: {
+export function buildWiredManifoldCutawayCad(options: {
   manifoldKind: ManifoldKind
   portCount?: number
   viewMode?: ManifoldCutawayViewMode
@@ -72,8 +71,8 @@ export function buildWiredManifoldCutawayCad(params: {
     manifoldKind,
     portCount = 12,
     viewMode = 'open-manifold',
-    ports = [],
-  } = params
+  } = options
+  const ports = options?.ports ?? []
   const pool = createPlumbingMaterialPool()
   const g = new Group()
   g.name = `plumbing-manifold-${manifoldKind}-${viewMode}`
@@ -131,7 +130,7 @@ export function buildWiredManifoldCutawayCad(params: {
   add(new Mesh(vertFlangeGeo, pool.galvanizedSteel), -cabinetW / 2, 0, 0)
   add(new Mesh(vertFlangeGeo, pool.galvanizedSteel), cabinetW / 2, 0, 0)
 
-  const hasExplicitPorts = ports.length > 0
+  const hasExplicitPorts = options?.ports !== undefined
 
   if (manifoldKind === 'gas-csst') {
     const activeGasIndices = new Set(
@@ -197,7 +196,7 @@ export function buildWiredManifoldCutawayCad(params: {
     )
     const hotPortCount = Math.max(perSide, ports.filter((p) => p.side === 'hot').length)
     const coldPortCount = Math.max(perSide, ports.filter((p) => p.side === 'cold').length)
-    const rows = Math.min(14, Math.max(hotPortCount, coldPortCount))
+    const rows = Math.min(18, Math.max(hotPortCount, coldPortCount))
 
     const valveBodyGeo = new CylinderGeometry(0.009, 0.009, 0.075, 10)
     const valveHandleGeo = new BoxGeometry(0.026, 0.009, 0.012)

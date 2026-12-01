@@ -5,11 +5,12 @@
  * Framework-free: zero React, Three.js, or `@pascal-app/*` imports.
  */
 
-import { evaluatePlacementCandidate } from '@kruschdev/pascal-mep-kernel'
+import { evaluatePlacementCandidate, resolveLevelBuildingId } from '@kruschdev/pascal-mep-kernel'
 import {
   type BonesPlumbingContext,
   type SceneNodeLike,
   checkWetWallPipeFit,
+  computePipeFramingPenetrations,
   extractBonesPlumbingContext,
   getLowerWalledLevelIds,
   resolveEffectiveWallThicknessM,
@@ -32,6 +33,7 @@ import {
   calculateSupplyHydraulics,
   checkDryerVentRun,
   checkTrapArmDistance,
+  computeFuelGasDevelopedLengths,
   getMinRequiredDrainSlopeInPerFt,
   sizeBuildingDrain,
   sizeDrainBranch,
@@ -76,20 +78,26 @@ export type PlumbingAuditResult = {
 
 const auditCache = new WeakMap<Readonly<Record<string, SceneNodeLike>>, Map<string, PlumbingAuditResult>>()
 
+function resolveNodeBuildingKey(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  node: SceneNodeLike,
+): string {
+  const lvlId = resolveNodeLevelId(nodes, node)
+  if (lvlId && nodes[lvlId]) {
+    return resolveLevelBuildingId(nodes, nodes[lvlId]) ?? '__default_building__'
+  }
+  if (typeof node.parentId === 'string' && nodes[node.parentId]?.type === 'building') {
+    return node.parentId
+  }
+  return '__default_building__'
+}
+
 export function auditScenePlumbing(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: { codeEdition?: CodeEdition; occupancy?: OccupancyType } = {},
 ): PlumbingAuditResult {
   const codeEdition = options.codeEdition ?? 'IPC-2021'
-  const all = Object.values(nodes)
-  const fixtures = all.filter((n) => n.type === 'plumbing:fixture')
-  const inferredCommercial = fixtures.some((f) => {
-    const k = f.fixtureKind as FixtureKind | undefined
-    return k ? Boolean(FIXTURE_SPECS[k]?.commercialOnly) : false
-  })
-  const occupancy: OccupancyType = options.occupancy ?? (inferredCommercial ? 'commercial' : 'residential')
-  const flushType = occupancy === 'commercial' ? 'flushometer' : 'flush-tank'
-  const cacheKey = `${codeEdition}|${occupancy}`
+  const cacheKey = `${codeEdition}|${options.occupancy ?? '__auto__'}`
 
   let byEdition = auditCache.get(nodes)
   if (!byEdition) {
@@ -99,6 +107,21 @@ export function auditScenePlumbing(
   const cached = byEdition.get(cacheKey)
   if (cached) return cached
 
+  const all = Object.values(nodes)
+  const fixtures = all.filter((n) => n.type === 'plumbing:fixture')
+  const commercialBuildingKeys = new Set<string>()
+  for (const f of fixtures) {
+    const k = f.fixtureKind as FixtureKind | undefined
+    if (k && FIXTURE_SPECS[k]?.commercialOnly) {
+      commercialBuildingKeys.add(resolveNodeBuildingKey(nodes, f))
+    }
+  }
+  const getFlushTypeForBuilding = (bldgKey: string): 'flushometer' | 'flush-tank' => {
+    const occ: OccupancyType =
+      options.occupancy ?? (commercialBuildingKeys.has(bldgKey) ? 'commercial' : 'residential')
+    return occ === 'commercial' ? 'flushometer' : 'flush-tank'
+  }
+
   const findings: PlumbingAuditFinding[] = []
   let seq = 1
   const push = (f: Omit<PlumbingAuditFinding, 'id'>) => {
@@ -107,18 +130,33 @@ export function auditScenePlumbing(
 
   const equipment = all.filter((n) => n.type === 'plumbing:equipment')
   const pipeRuns = all.filter((n) => n.type === 'plumbing:pipe-run')
-  const hasElectricalPanel = all.some((n) => n.type === 'electrical:panel')
+  const buildingsWithElectricalPanel = new Set<string>()
+  for (const n of all) {
+    if (n.type === 'electrical:panel') {
+      buildingsWithElectricalPanel.add(resolveNodeBuildingKey(nodes, n))
+    }
+  }
 
   // Per-level spatial context caches so multi-story scenes never mix level-local coordinates across floors
+  const wallsByLevel = new Map<string, WallSegment2D[]>()
   const wallMapByLevel = new Map<string, Map<string, WallSegment2D>>()
   const bonesByLevel = new Map<string, BonesPlumbingContext>()
   const obstaclesByLevel = new Map<string, PlumbingObstacle[]>()
 
+  const getWallsForLevel = (lvlId: string | null): WallSegment2D[] => {
+    const key = lvlId ?? '__all__'
+    let list = wallsByLevel.get(key)
+    if (!list) {
+      list = extractWallSegments(nodes, lvlId)
+      wallsByLevel.set(key, list)
+    }
+    return list
+  }
   const getWallMapForLevel = (lvlId: string | null): Map<string, WallSegment2D> => {
     const key = lvlId ?? '__all__'
     let m = wallMapByLevel.get(key)
     if (!m) {
-      m = new Map(extractWallSegments(nodes, lvlId).map((w) => [w.id, w]))
+      m = new Map(getWallsForLevel(lvlId).map((w) => [w.id, w]))
       wallMapByLevel.set(key, m)
     }
     return m
@@ -142,9 +180,14 @@ export function auditScenePlumbing(
     return obs
   }
 
-  // 1. Fixture-level checks
-  const hasExpansionTank = equipment.some((e) => e.equipmentKind === 'expansion-tank')
-  const hasMainShutoff = equipment.some((e) => e.equipmentKind === 'main-shutoff-prv')
+  // 1. Fixture-level checks & per-building closed-system equipment flags
+  const buildingsWithExpansionTank = new Set<string>()
+  const buildingsWithMainShutoff = new Set<string>()
+  for (const e of equipment) {
+    const bldgKey = resolveNodeBuildingKey(nodes, e)
+    if (e.equipmentKind === 'expansion-tank') buildingsWithExpansionTank.add(bldgKey)
+    if (e.equipmentKind === 'main-shutoff-prv') buildingsWithMainShutoff.add(bldgKey)
+  }
 
   for (const fix of fixtures) {
     const kind = (fix.fixtureKind as FixtureKind) || 'lavatory'
@@ -176,7 +219,12 @@ export function auditScenePlumbing(
     const kind = String(eq.equipmentKind ?? '')
     const isWaterHeater = kind.startsWith('water-heater-')
     if (isWaterHeater) {
-      if (eq.hasExpansionTank === false && !hasExpansionTank && hasMainShutoff) {
+      const eqBldgKey = resolveNodeBuildingKey(nodes, eq)
+      if (
+        eq.hasExpansionTank === false &&
+        !buildingsWithExpansionTank.has(eqBldgKey) &&
+        buildingsWithMainShutoff.has(eqBldgKey)
+      ) {
         push({
           severity: 'warning',
           codeRef: 'IPC 607.3',
@@ -258,6 +306,22 @@ export function auditScenePlumbing(
   const dryerVentMaterialRule = getIpcRuleById('irc-m1502-4-1-dryer-vent-material')
   const fuelGasMaxLenRule = getIpcRuleById('ifgc-402-4-fuel-gas-max-len')
 
+  const gasDevelopedByRunId = computeFuelGasDevelopedLengths(
+    pipeRuns
+      .filter((r) => r.system === 'fuel-gas')
+      .map((r) => {
+        const p = Array.isArray(r.path)
+          ? (r.path as ReadonlyArray<readonly [number, number, number]>)
+          : []
+        return {
+          id: r.id,
+          lengthFt: polylineLengthM(p) * METERS_TO_FEET,
+          ...(typeof r.sourceNodeId === 'string' && r.sourceNodeId ? { sourceNodeId: r.sourceNodeId } : {}),
+          ...(typeof r.targetNodeId === 'string' && r.targetNodeId ? { targetNodeId: r.targetNodeId } : {}),
+        }
+      }),
+  ).byRunId
+
   for (const run of pipeRuns) {
     const system = (run.system as PlumbingSystem) || 'cold-water'
     const material = (run.material as PipeMaterial) || 'pex-a'
@@ -331,9 +395,10 @@ export function auditScenePlumbing(
 
     // Wet-wall cavity check (2x4 vs 2x6 for >= 3" DWV, honoring Bones/Structural load-bearing overrides)
     const levelWallMap = getWallMapForLevel(runLevelId)
+    const levelWalls = getWallsForLevel(runLevelId)
+    const bonesCtx = getBonesForLevel(runLevelId)
     if (typeof run.wallId === 'string' && levelWallMap.has(run.wallId)) {
       const wall = levelWallMap.get(run.wallId)!
-      const bonesCtx = getBonesForLevel(runLevelId)
       const wallRule = bonesCtx.wallRules.get(wall.id)
       const effectiveWallThicknessM = resolveEffectiveWallThicknessM(wall.thicknessM, bonesCtx, wallRule)
       const declarativeWallFit = evaluatePlacementCandidate(
@@ -363,6 +428,34 @@ export function auditScenePlumbing(
           detail: `${run.name ?? run.id} inside wall ${wall.id}: ${reason}`,
           suggestedFix: wetWallFitRule.suggestedFix,
           nodeIds: [run.id, wall.id],
+        })
+      }
+    }
+
+    // Horizontal stud-bore compliance check (IRC R602.6: <= 40% load-bearing / <= 60% non-load-bearing stud depth)
+    if (path.length >= 2 && levelWalls.length > 0) {
+      const penetrations = computePipeFramingPenetrations({
+        pipeRunId: run.id,
+        path,
+        pipeSize: size,
+        material,
+        walls: levelWalls,
+        bonesContext: bonesCtx,
+      })
+      const reportedStudWalls = new Set<string>()
+      for (const pen of penetrations) {
+        if (pen.memberKind !== 'stud' || pen.codeCompliant) continue
+        const wallKey = pen.wallId ?? '__unknown_wall__'
+        if (reportedStudWalls.has(wallKey)) continue
+        reportedStudWalls.add(wallKey)
+        push({
+          severity: 'error',
+          codeRef: 'IRC R602.6',
+          title: `Horizontal stud bore (${pen.holeSawIn}" hole, ${pen.borePctOfStud}% of stud) violates IRC R602.6`,
+          detail: `${run.name ?? run.id} bores horizontally through ${pen.memberLabel}${pen.wallId ? ` in wall ${pen.wallId}` : ''}${pen.note ? `: ${pen.note}` : '.'}`,
+          suggestedFix:
+            'Reroute pipe below floor joists, through the top-plate chase, or upgrade to a 2x6 non-load-bearing wet wall / soffit chase.',
+          nodeIds: pen.wallId ? [run.id, pen.wallId] : [run.id],
         })
       }
     }
@@ -601,7 +694,8 @@ export function auditScenePlumbing(
         const wsfu = typeof run.wsfuLoad === 'number' ? run.wsfuLoad : 0
         if (wsfu > 0) {
           // Hot-water and hot-recirc lines never serve flushometer water closets/urinals
-          const runFlushType = system === 'cold-water' ? flushType : 'flush-tank'
+          const bldgFlushType = getFlushTypeForBuilding(resolveNodeBuildingKey(nodes, run))
+          const runFlushType = system === 'cold-water' ? bldgFlushType : 'flush-tank'
           const gpm = wsfuToGpm(wsfu, runFlushType)
           const hyd = calculateSupplyHydraulics({
             gpm,
@@ -638,7 +732,8 @@ export function auditScenePlumbing(
       }
       const btuh = typeof run.gasBtuh === 'number' ? run.gasBtuh : 0
       const gasMat = material === 'csst' ? 'csst' : 'black-iron'
-      const runLenFt = Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthAuditFt, lengthFt)
+      const developedLenFt = gasDevelopedByRunId.get(run.id) ?? lengthFt
+      const runLenFt = Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthAuditFt, developedLenFt)
       const gasLenEval = evaluatePlacementCandidate(
         [fuelGasMaxLenRule],
         {
@@ -662,9 +757,9 @@ export function auditScenePlumbing(
             severity: fuelGasMaxLenRule.severity,
             codeRef: sizing.codeRef,
             title: exceedsLen
-              ? `Fuel gas run (${round2(lengthFt)} ft) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft IFGC table limit`
+              ? `Fuel gas run (${round2(developedLenFt)} ft) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft IFGC table limit`
               : `Fuel gas load (${Math.round(btuh / 1000)} kBTU/hr) exceeds max ${gasMat} table capacity`,
-            detail: `${run.name ?? run.id} (${round2(lengthFt)} ft ${gasMat}) exceeds ${sizing.codeRef} limits (max ${Math.round(sizing.capacityBtuh / 1000)} kBTU/hr ${exceedsLen ? `at <= ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft` : `at ${round2(runLenFt)} ft`}).`,
+            detail: `${run.name ?? run.id} (${round2(developedLenFt)} ft developed ${gasMat}) exceeds ${sizing.codeRef} limits (max ${Math.round(sizing.capacityBtuh / 1000)} kBTU/hr ${exceedsLen ? `at <= ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft` : `at ${round2(runLenFt)} ft`}).`,
             suggestedFix: fuelGasMaxLenRule.suggestedFix,
             nodeIds: [run.id],
           })
@@ -673,7 +768,7 @@ export function auditScenePlumbing(
             severity: 'error',
             codeRef: sizing.codeRef,
             title: `Fuel gas pipe (${size}) undersized for ${Math.round(btuh / 1000)} kBTU/hr`,
-            detail: `${run.name ?? run.id} (${round2(lengthFt)} ft ${gasMat}) requires at least ${sizing.recommendedSize}.`,
+            detail: `${run.name ?? run.id} (${round2(developedLenFt)} ft developed ${gasMat}) requires at least ${sizing.recommendedSize}.`,
             suggestedFix: `Upsize gas line to ${sizing.recommendedSize} per ${sizing.codeRef}.`,
             nodeIds: [run.id],
           })
@@ -682,8 +777,8 @@ export function auditScenePlumbing(
         push({
           severity: fuelGasMaxLenRule.severity,
           codeRef: fuelGasMaxLenRule.codeRef,
-          title: `Fuel gas run (${round2(lengthFt)} ft) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft IFGC table limit`,
-          detail: `${run.name ?? run.id} (${round2(lengthFt)} ft ${gasMat}) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft table limit.`,
+          title: `Fuel gas run (${round2(developedLenFt)} ft) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft IFGC table limit`,
+          detail: `${run.name ?? run.id} (${round2(developedLenFt)} ft developed ${gasMat}) exceeds ${IPC_RULE_THRESHOLDS.fuelGasMaxEffectiveLengthFt} ft table limit.`,
           suggestedFix: fuelGasMaxLenRule.suggestedFix,
           nodeIds: [run.id],
         })
@@ -800,11 +895,14 @@ export function auditScenePlumbing(
     }
   }
 
-  // 4. Cross-Trade Electrical Coordination Checks (when an electrical panel exists in scene)
-  if (hasElectricalPanel) {
+  // 4. Cross-Trade Electrical Coordination Checks (scoped per building when an electrical panel exists in that building)
+  if (buildingsWithElectricalPanel.size > 0) {
     const coord = buildElectricalCoordination(nodes)
     for (const row of coord) {
       if (!row.wired) {
+        const srcNode = nodes[row.sourceNodeId]
+        const srcBldgKey = srcNode ? resolveNodeBuildingKey(nodes, srcNode) : '__default_building__'
+        if (!buildingsWithElectricalPanel.has(srcBldgKey)) continue
         push({
           severity: 'warning',
           codeRef: 'NEC 210 / Cross-Trade Power',

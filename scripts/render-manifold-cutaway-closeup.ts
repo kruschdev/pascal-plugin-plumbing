@@ -158,6 +158,19 @@ const html = `<!doctype html>
 </body>
 </html>`
 
+const threeRoot = path.resolve(rootDir, 'node_modules', 'three')
+const cadRoot = path.resolve(cadDir)
+
+function resolveContainedPath(baseDir: string, unsafeRel: string): string | null {
+  try {
+    const decoded = decodeURIComponent(unsafeRel).replace(/^[/\\]+/, '')
+    const resolved = path.resolve(baseDir, decoded)
+    return resolved === baseDir || resolved.startsWith(`${baseDir}${path.sep}`) ? resolved : null
+  } catch {
+    return null
+  }
+}
+
 const server = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
@@ -167,14 +180,14 @@ const server = Bun.serve({
       return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
     }
     if (url.pathname.startsWith('/three/')) {
-      const full = path.join(rootDir, 'node_modules', 'three', url.pathname.slice('/three/'.length))
-      if (fs.existsSync(full)) {
+      const full = resolveContainedPath(threeRoot, url.pathname.slice('/three/'.length))
+      if (full && fs.existsSync(full) && fs.statSync(full).isFile()) {
         return new Response(Bun.file(full), { headers: { 'content-type': 'application/javascript; charset=utf-8' } })
       }
     }
     if (url.pathname.startsWith('/cad/')) {
-      const full = path.join(cadDir, url.pathname.slice('/cad/'.length))
-      if (fs.existsSync(full)) return new Response(Bun.file(full))
+      const full = resolveContainedPath(cadRoot, url.pathname.slice('/cad/'.length))
+      if (full && fs.existsSync(full) && fs.statSync(full).isFile()) return new Response(Bun.file(full))
     }
     return new Response('Not found', { status: 404 })
   },
@@ -182,28 +195,38 @@ const server = Bun.serve({
 
 const chromeBin = process.env.CHROME_BIN || '/usr/bin/google-chrome'
 const angleBackend = process.env.CHROME_ANGLE_BACKEND || 'gl-egl'
-const proc = Bun.spawn(
-  [
-    chromeBin,
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-gpu-sandbox',
-    '--use-gl=angle',
-    `--use-angle=${angleBackend}`,
-    '--enable-webgl',
-    '--ignore-gpu-blocklist',
-    '--virtual-time-budget=20000',
-    '--window-size=1920,760',
-    `--screenshot=${outImg}`,
-    `http://127.0.0.1:${server.port}/`,
-  ],
-  { stdout: 'ignore', stderr: 'pipe' },
-)
+let proc: Bun.Subprocess<'ignore', 'ignore', 'pipe'> | null = null
+let code = -1
+let stderrText = ''
+try {
+  proc = Bun.spawn(
+    [
+      chromeBin,
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu-sandbox',
+      '--use-gl=angle',
+      `--use-angle=${angleBackend}`,
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--virtual-time-budget=20000',
+      '--window-size=1920,760',
+      `--screenshot=${path.resolve(outImg)}`,
+      `http://127.0.0.1:${server.port}/`,
+    ],
+    { stdout: 'ignore', stderr: 'pipe' },
+  )
+  code = await proc.exited
+  stderrText = proc.stderr ? await new Response(proc.stderr).text() : ''
+} finally {
+  try {
+    proc?.kill('SIGKILL')
+  } catch {}
+  server.stop(true)
+}
 
-const code = await proc.exited
-server.stop(true)
 if (code !== 0 || !fs.existsSync(outImg)) {
-  console.error('Close-up render failed:', await new Response(proc.stderr).text())
+  console.error('Close-up render failed:', stderrText)
   process.exit(1)
 }
 console.log(`Rendered manifold cutaway close-up (${Math.round(fs.statSync(outImg).size / 1024)} KB) at ${outImg}`)

@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AmbientLight,
+  Box3,
   type BufferGeometry,
   Color,
   DirectionalLight,
@@ -16,6 +17,7 @@ import {
   type Object3D,
   PerspectiveCamera,
   Scene,
+  Vector3,
   WebGLRenderer,
 } from 'three'
 import {
@@ -66,14 +68,15 @@ export default function ManifoldCutawayView({
   manifoldKind: ManifoldKind
   portCount: number
   viewMode: ManifoldCutawayViewMode
-  ports: ReadonlyArray<ManifoldPortAssignment>
+  ports?: ReadonlyArray<ManifoldPortAssignment>
   onChangeViewMode: (m: ManifoldCutawayViewMode) => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const ctxRef = useRef<CutawayContext | null>(null)
+  const draggingRef = useRef(false)
   const [webglError, setWebglError] = useState<string | null>(null)
 
-  const portsKey = useMemo(() => JSON.stringify(ports), [ports])
+  const portsKey = useMemo(() => (ports === undefined ? '__demo__' : JSON.stringify(ports)), [ports])
   const stablePorts = useMemo(() => ports, [portsKey])
 
   // Effect 1: Create & persist WebGLRenderer / Scene / Camera across prop updates
@@ -102,6 +105,8 @@ export default function ManifoldCutawayView({
 
     renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.domElement.style.touchAction = 'none'
+    renderer.domElement.style.userSelect = 'none'
     el.innerHTML = ''
     el.appendChild(renderer.domElement)
 
@@ -119,25 +124,25 @@ export default function ManifoldCutawayView({
     }
     ctxRef.current = ctx
 
-    let dragging = false
     let prevX = 0
 
     const onDown = (e: PointerEvent) => {
-      dragging = true
+      draggingRef.current = true
       prevX = e.clientX
     }
     const onMove = (e: PointerEvent) => {
-      if (!dragging || !ctx.model) return
+      if (!draggingRef.current || !ctx.model) return
       ctx.rotY += (e.clientX - prevX) * 0.01
       prevX = e.clientX
       ctx.model.rotation.y = ctx.rotY
       renderer.render(scene, camera)
     }
     const onUpOrCancel = () => {
-      dragging = false
+      draggingRef.current = false
     }
 
     renderer.domElement.addEventListener('pointerdown', onDown)
+    renderer.domElement.addEventListener('pointercancel', onUpOrCancel)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUpOrCancel)
     window.addEventListener('pointercancel', onUpOrCancel)
@@ -156,7 +161,9 @@ export default function ManifoldCutawayView({
 
     return () => {
       resizeObserver?.disconnect()
+      draggingRef.current = false
       renderer.domElement.removeEventListener('pointerdown', onDown)
+      renderer.domElement.removeEventListener('pointercancel', onUpOrCancel)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUpOrCancel)
       window.removeEventListener('pointercancel', onUpOrCancel)
@@ -173,7 +180,7 @@ export default function ManifoldCutawayView({
     }
   }, [])
 
-  // Effect 2: Rebuild & swap ONLY the 3D manifold mesh group when parameters change
+  // Effect 2: Rebuild & swap ONLY the 3D manifold mesh group when parameters change, scaling camera radius via Box3
   useEffect(() => {
     const ctx = ctxRef.current
     if (!ctx) return
@@ -188,8 +195,23 @@ export default function ManifoldCutawayView({
       manifoldKind,
       portCount,
       viewMode,
-      ports: stablePorts,
+      ...(stablePorts !== undefined ? { ports: stablePorts } : {}),
     })
+
+    const box = new Box3().setFromObject(model)
+    const size = new Vector3()
+    const center = new Vector3()
+    box.getSize(size)
+    box.getCenter(center)
+    const fovRad = (ctx.camera.fov * Math.PI) / 180
+    const halfTan = Math.tan(fovRad / 2)
+    const aspect = Math.max(0.5, ctx.camera.aspect || 1.5)
+    const fitDistV = Math.max(0.35, size.y / 2) / halfTan
+    const fitDistH = Math.max(0.25, Math.hypot(size.x, size.z) / 2) / (halfTan * aspect)
+    const camRadius = Math.max(1.55, Math.max(fitDistV, fitDistH) * 1.22)
+    ctx.camera.position.set(center.x + camRadius * 0.16, center.y + camRadius * 0.06, center.z + camRadius)
+    ctx.camera.lookAt(center.x, center.y, center.z)
+
     model.rotation.y = ctx.rotY
     ctx.scene.add(model)
     ctx.model = model
@@ -253,6 +275,9 @@ export default function ManifoldCutawayView({
       ) : (
         <div
           ref={containerRef}
+          onPointerCancel={() => {
+            draggingRef.current = false
+          }}
           style={{
             width: '100%',
             height: 340,
@@ -260,6 +285,8 @@ export default function ManifoldCutawayView({
             overflow: 'hidden',
             border: '1px solid var(--border, rgba(255,255,255,0.16))',
             cursor: 'grab',
+            touchAction: 'none',
+            userSelect: 'none',
           }}
         />
       )}

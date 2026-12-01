@@ -106,6 +106,9 @@ export const plumbingScheduleView: EditorHostView = {
 export const plumbingChatExtension: PluginChatExtension = {
   pluginId: PLUMBING_PLUGIN_ID,
   cards: {
+    plumbing_place_equipment: () => import('./ui/chat-card'),
+    plumbing_place_manifold: () => import('./ui/chat-card'),
+    plumbing_place_fixture: () => import('./ui/chat-card'),
     plumbing_audit_ipc: () => import('./ui/chat-card'),
     plumbing_generate_schedule: () => import('./ui/chat-card'),
     plumbing_route_pipe: () => import('./ui/chat-card'),

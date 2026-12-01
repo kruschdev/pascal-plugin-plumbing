@@ -497,7 +497,7 @@ export default function PlumbingScheduleView() {
             manifoldKind={((activeManifold?.manifoldKind as ManifoldKind) || 'pex-homerun')}
             portCount={typeof activeManifold?.portCount === 'number' ? activeManifold.portCount : 12}
             viewMode={manifoldViewMode}
-            ports={activeManifoldPorts}
+            ports={activeManifold ? activeManifoldPorts : undefined}
             onChangeViewMode={setManifoldViewMode}
           />
         </div>

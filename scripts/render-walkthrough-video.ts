@@ -51,12 +51,22 @@ type PuppeteerLike = {
 }
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url))
-const outMp4 = path.join(rootDir, 'assets', 'demo-walkthrough.mp4')
-const outGif = path.join(rootDir, 'assets', 'demo-walkthrough.gif')
-const keyframesDir = path.join(os.tmpdir(), 'pascal_plumbing_walkthrough_keyframes')
-const mediaShotsDir = process.env.MEDIA_SHOTS_DIR ?? ''
+const assetsRoot = path.resolve(rootDir, 'assets')
+const outMp4 = path.resolve(assetsRoot, 'demo-walkthrough.mp4')
+const outGif = path.resolve(assetsRoot, 'demo-walkthrough.gif')
+const keyframesDir = path.resolve(os.tmpdir(), 'pascal_plumbing_walkthrough_keyframes')
+const mediaShotsDir = process.env.MEDIA_SHOTS_DIR ? path.resolve(process.env.MEDIA_SHOTS_DIR) : ''
 const refreshRepoShots = process.env.REFRESH_REPO_SHOTS !== '0'
 if (mediaShotsDir) fs.mkdirSync(mediaShotsDir, { recursive: true })
+
+function resolveContainedFile(baseDir: string, filename: string): string {
+  const safeBase = path.resolve(baseDir)
+  const resolved = path.resolve(safeBase, path.basename(filename))
+  if (resolved === safeBase || !resolved.startsWith(`${safeBase}${path.sep}`)) {
+    throw new Error(`Refusing path outside ${safeBase}: ${filename}`)
+  }
+  return resolved
+}
 
 const targetUrl = process.env.PASCAL_EDITOR_URL
 if (!targetUrl) {
@@ -365,10 +375,10 @@ try {
     await new Promise((r) => setTimeout(r, 140))
     const png = await page.screenshot({ type: 'png' })
     if (mediaShotsDir) {
-      fs.writeFileSync(path.join(mediaShotsDir, mediaFilename), png)
+      fs.writeFileSync(resolveContainedFile(mediaShotsDir, mediaFilename), png)
     }
     if (refreshRepoShots && repoAssetFilename) {
-      fs.writeFileSync(path.join(rootDir, 'assets', repoAssetFilename), png)
+      fs.writeFileSync(resolveContainedFile(assetsRoot, repoAssetFilename), png)
     }
     await page.evaluate(() => {
       const b = document.getElementById('__walkthrough_banner')
@@ -683,21 +693,31 @@ console.log(
   `Encoded REAL Pascal Editor walkthrough MP4: ${outMp4} (${Math.round(fs.statSync(outMp4).size / 1024)} KB, ${totalFrames} captured frames)`,
 )
 
-const gifProc = Bun.spawn(
-  [
-    ffmpegBin,
-    '-y',
-    '-i',
-    outMp4,
-    '-vf',
-    'fps=5,scale=640:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=64[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
-    outGif,
-  ],
-  { stdout: 'ignore', stderr: 'pipe' },
-)
-const gifCode = await gifProc.exited
+let gifProc: Bun.Subprocess<'ignore', 'ignore', 'pipe'> | null = null
+let gifCode = -1
+let gifStderr = ''
+try {
+  gifProc = Bun.spawn(
+    [
+      ffmpegBin,
+      '-y',
+      '-i',
+      outMp4,
+      '-vf',
+      'fps=5,scale=640:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=64[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3',
+      outGif,
+    ],
+    { stdout: 'ignore', stderr: 'pipe' },
+  )
+  gifCode = await gifProc.exited
+  gifStderr = gifProc.stderr ? await new Response(gifProc.stderr).text() : ''
+} finally {
+  try {
+    gifProc?.kill('SIGKILL')
+  } catch {}
+}
 if (gifCode !== 0 || !fs.existsSync(outGif)) {
-  console.error('FFmpeg GIF encode failed:', await new Response(gifProc.stderr).text())
+  console.error('FFmpeg GIF encode failed:', gifStderr)
   process.exit(1)
 }
 console.log(`Encoded REAL Pascal Editor GIF: ${outGif} (${Math.round(fs.statSync(outGif).size / 1024)} KB)`)

@@ -133,6 +133,19 @@ export function buildFittingCad(kind: FittingCadKind): Group {
 const UP = new Vector3(0, 1, 0)
 const X_AXIS = new Vector3(1, 0, 0)
 
+function isFiniteVec3Pt(p: unknown): p is Vec3 {
+  return (
+    Array.isArray(p) &&
+    p.length >= 3 &&
+    typeof p[0] === 'number' &&
+    typeof p[1] === 'number' &&
+    typeof p[2] === 'number' &&
+    Number.isFinite(p[0]) &&
+    Number.isFinite(p[1]) &&
+    Number.isFinite(p[2])
+  )
+}
+
 function safeQuatFromUp(dir: Vector3): Quaternion {
   if (dir.y < -0.99999) {
     return new Quaternion().setFromAxisAngle(X_AXIS, Math.PI)
@@ -167,7 +180,8 @@ export function buildPipeRunCad(params: {
   const g = new Group()
   g.name = `plumbing-pipe-run-${id}`
 
-  if (path.length < 2) return g
+  const validPath = path.filter(isFiniteVec3Pt)
+  if (validPath.length < 2) return g
 
   const mat = pipeRunMaterialForSystem(pool, system, material)
   const odM = getPipeOuterDiameterM(nominalSize, material)
@@ -183,12 +197,12 @@ export function buildPipeRunCad(params: {
   let plateNailPlateGeo: BoxGeometry | null = null
   let firstValidSeg: { start: Vector3; dir: Vector3; len: number } | null = null
 
-  for (let i = 1; i < path.length; i++) {
-    const a = new Vector3(path[i - 1]![0], path[i - 1]![1], path[i - 1]![2])
-    const b = new Vector3(path[i]![0], path[i]![1], path[i]![2])
+  for (let i = 1; i < validPath.length; i++) {
+    const a = new Vector3(validPath[i - 1]![0], validPath[i - 1]![1], validPath[i - 1]![2])
+    const b = new Vector3(validPath[i]![0], validPath[i]![1], validPath[i]![2])
     const delta = new Vector3().subVectors(b, a)
     const len = delta.length()
-    if (len < 0.005) continue
+    if (!Number.isFinite(len) || len < 0.005) continue
 
     const dir = delta.clone().normalize()
     if (!firstValidSeg) {
@@ -207,7 +221,7 @@ export function buildPipeRunCad(params: {
     g.add(seg)
 
     // Smooth elbow/wye joint sphere at vertices
-    if (i < path.length - 1) {
+    if (i < validPath.length - 1) {
       jointGeo ??= new SphereGeometry(isRigid ? hubRadius : radius * 1.06, 12, 10)
       const joint = new Mesh(jointGeo, mat)
       joint.position.copy(b)
@@ -248,8 +262,12 @@ export function buildPipeRunCad(params: {
   // Framing Penetration 3D Bore Sleeves & IRC R602.6 / IPC 305.6 Nail Plates (oriented to wall normal on both faces)
   const sleeveGeoCache = new Map<string, CylinderGeometry>()
   for (const pen of penetrations) {
-    const boreR = Math.max(radius * 1.15, (pen.holeSawIn * 0.0254) / 2)
-    const rawDir = new Vector3(pen.pipeDirection[0], pen.pipeDirection[1], pen.pipeDirection[2])
+    if (!isFiniteVec3Pt(pen.position)) continue
+    const holeSawIn = Number.isFinite(pen.holeSawIn) && pen.holeSawIn > 0 ? pen.holeSawIn : 1
+    const boreR = Math.max(radius * 1.15, (holeSawIn * 0.0254) / 2)
+    const rawDir = isFiniteVec3Pt(pen.pipeDirection)
+      ? new Vector3(pen.pipeDirection[0], pen.pipeDirection[1], pen.pipeDirection[2])
+      : UP.clone()
     const pDir = rawDir.lengthSq() < 1e-8 ? UP.clone() : rawDir.normalize()
     const quat = safeQuatFromUp(pDir)
     const sleeveMat = pen.codeCompliant ? pool.darkRubber : pool.pexHotRed

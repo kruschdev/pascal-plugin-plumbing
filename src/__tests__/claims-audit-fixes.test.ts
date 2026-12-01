@@ -711,7 +711,6 @@ describe('Claims-vs-Reality Audit Fix Regression Suite (PLB-01..PLB-07)', () => 
       manifoldKind: 'pex-homerun',
       portCount: 12,
       viewMode: 'open-manifold',
-      ports: [],
     })
     const sparseManifold = buildWiredManifoldCutawayCad({
       manifoldKind: 'pex-homerun',

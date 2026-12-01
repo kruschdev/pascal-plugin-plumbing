@@ -5,3 +5,8 @@ dist/
 assets/cad-thumbnails/
 tmp/
 assets/
+*task.md
+.agent/
+GEMINI_INFLIGHT.md
+*.db*
+

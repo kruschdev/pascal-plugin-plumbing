@@ -223,6 +223,7 @@ export const plumbingAgentTools: PluginAgentTools = {
       input: {
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
         occupancy: z.enum(['residential', 'commercial']).default('residential'),
+        supplyMaterial: z.enum(['pex-a', 'pex-b', 'copper-l', 'copper-m', 'cpvc']).optional(),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     },

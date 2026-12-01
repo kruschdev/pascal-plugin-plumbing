@@ -37,6 +37,19 @@ export default function PlumbingChatCard({ toolName, output, state, actions }: C
   const slopeInPerFt = typeof data?.slopeInPerFt === 'number' ? data.slopeInPerFt : null
   const showSlope =
     slopeInPerFt !== null && (slopeInPerFt !== 0 || data?.system === 'dwv-drain')
+  const placedName = typeof data?.name === 'string' && data.name ? data.name : null
+  const placedEquipmentKind = typeof data?.equipmentKind === 'string' ? data.equipmentKind : null
+  const placedManifoldKind = typeof data?.manifoldKind === 'string' ? data.manifoldKind : null
+  const placedFixtureKind = typeof data?.fixtureKind === 'string' ? data.fixtureKind : null
+  const placedDemand = data?.electricalDemand as
+    | { required?: boolean; voltage?: number; breakerAmps?: number }
+    | null
+    | undefined
+  const placedPortCount = typeof data?.portCount === 'number' ? data.portCount : null
+  const placedDfu = typeof data?.dfu === 'number' ? data.dfu : null
+  const placedWsfu = typeof data?.wsfu === 'number' ? data.wsfu : null
+  const connectedPipeRunCount =
+    typeof data?.connectedPipeRunCount === 'number' ? data.connectedPipeRunCount : null
 
   return (
     <div
@@ -93,6 +106,45 @@ export default function PlumbingChatCard({ toolName, output, state, actions }: C
           )}
         </div>
       )}
+
+      {/* Summary for plumbing_place_equipment / plumbing_place_manifold / plumbing_place_fixture */}
+      {lengthFt === null &&
+        routedNodeId &&
+        (placedEquipmentKind || placedManifoldKind || placedFixtureKind) && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+            <span>
+              {placedEquipmentKind && (
+                <>
+                  <strong>Placed Equipment:</strong> {placedName ?? placedEquipmentKind}
+                  {placedDemand?.required ? ` · ${placedDemand.voltage}V ${placedDemand.breakerAmps}A` : ''}
+                </>
+              )}
+              {placedManifoldKind && (
+                <>
+                  <strong>Placed Manifold:</strong> {placedName ?? placedManifoldKind}
+                  {placedPortCount !== null ? ` (${placedPortCount} ports)` : ''}
+                </>
+              )}
+              {placedFixtureKind && (
+                <>
+                  <strong>Placed Fixture:</strong> {placedName ?? placedFixtureKind}
+                  {placedDfu !== null ? ` · ${placedDfu} DFU` : ''}
+                  {placedWsfu !== null ? ` · ${placedWsfu} WSFU` : ''}
+                  {connectedPipeRunCount && connectedPipeRunCount > 0
+                    ? ` · ${connectedPipeRunCount} pipe(s) routed`
+                    : ''}
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => actions.select([routedNodeId])}
+              style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 11 }}
+            >
+              Select
+            </button>
+          </div>
+        )}
 
       {/* Summary for plumbing_route_pipe */}
       {lengthFt !== null && (

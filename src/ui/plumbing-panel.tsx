@@ -30,7 +30,7 @@ import { usePlumbingUi } from './store'
 export const PLUMBING_SCHEDULE_VIEW_ID = 'krusch:plumbing:schedule'
 
 function activeLevelOf(nodes: Readonly<Record<string, AnyNode>>, selectedLevelId: string | null): string | null {
-  if (selectedLevelId && nodes[selectedLevelId]) return selectedLevelId
+  if (selectedLevelId && nodes[selectedLevelId]?.type === 'level') return selectedLevelId
   for (const n of Object.values(nodes)) {
     if (n.type === 'level') return n.id
   }
@@ -283,13 +283,14 @@ export default function PlumbingHostPanel() {
     )
     const hasDeletes = (outcome.changes?.delete?.length ?? 0) > 0
     const hasCreates = (outcome.changes?.create?.length ?? 0) > 0
+    const subSlabXray = subSlabXrayActive || xrayFamily === 'other'
     if (hasDeletes || hasCreates) {
       runAsSingleSceneHistoryStep(useScene, () => {
         if (hasDeletes) {
           deleteNodes(outcome.changes!.delete as never)
         }
         if (hasCreates) {
-          const toCreate = subSlabXrayActive
+          const toCreate = subSlabXray
             ? outcome.changes!.create!.map((item) => {
                 const n = item.node as unknown as Record<string, unknown>
                 if (
@@ -395,9 +396,10 @@ export default function PlumbingHostPanel() {
       },
       { activeLevelId: levelId },
     )
+    const subSlabXray = subSlabXrayActive || xrayFamily === 'other'
     if (outcome.changes?.create && outcome.changes.create.length > 0) {
       runAsSingleSceneHistoryStep(useScene, () => {
-        const toCreate = subSlabXrayActive
+        const toCreate = subSlabXray
           ? outcome.changes!.create!.map((item) => {
               const n = item.node as unknown as Record<string, unknown>
               if (

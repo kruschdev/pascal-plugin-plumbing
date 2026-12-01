@@ -43,6 +43,7 @@ import {
   type WallOpeningSpan,
   type WallSegment2D,
   countPathElbows,
+  detectPlumbingClashes,
   extractRoomPolygons,
   extractWallSegments,
   mapCanonicalWallsToOpenings,
@@ -56,13 +57,16 @@ import {
 } from './routing'
 import { IPC_RULE_THRESHOLDS, getIpcRuleById } from './rules'
 import {
+  type FuelGasGraphSegment,
   checkDryerVentRun,
+  computeFuelGasDevelopedLengths,
   sizeBuildingDrain,
   sizeDrainBranch,
   sizeFuelGasPipe,
   sizeSupplyPipe,
   sizeVentStack,
   sizeWaterHeater,
+  wsfuToGpm,
 } from './sizing'
 import {
   type CodeEdition,
@@ -70,6 +74,7 @@ import {
   FIXTURE_SPECS,
   type FixtureKind,
   type FoundationType,
+  METERS_TO_FEET,
   type ManifoldKind,
   type OccupancyType,
   PIPE_NOMINAL_INCHES,
@@ -77,6 +82,7 @@ import {
   type PipeNominalSize,
   type PlumbingSystem,
   type SupplyTopology,
+  comparePipeSizes,
   getFixtureDfu,
   getFixtureWsfu,
   getPipeOuterDiameterM,
@@ -2042,6 +2048,8 @@ export function planPlumbingAutoPopulate(
   const totalDfu = fixtures.reduce((s, f) => s + f.dfu, 0)
   const iceMakerWsfu = discoveredIceMakers.reduce((s, im) => s + im.wsfuCold, 0)
   const totalWsfu = round2(fixtures.reduce((s, f) => s + f.wsfuTotal, 0) + iceMakerWsfu)
+  const totalHotWsfu = round2(fixtures.reduce((s, f) => s + f.wsfuHot, 0))
+  const hotPeakDemandGpm = wsfuToGpm(totalHotWsfu, 'flush-tank')
   const whFuel =
     resolvedWaterHeaterKind === 'water-heater-tank-gas'
       ? 'gas'
@@ -2055,6 +2063,7 @@ export function planPlumbingAutoPopulate(
     bedrooms: Math.max(2, wcCount + 1),
     occupancy,
     fuelType: whFuel,
+    peakGpm: totalHotWsfu > 0 ? hotPeakDemandGpm : totalWsfu > 0 ? 0 : undefined,
   })
   const resolvedWhCapGal =
     resolvedWaterHeaterKind === 'water-heater-tankless-gas'
@@ -2246,25 +2255,39 @@ export function planPlumbingAutoPopulate(
     minSize: '3/4"',
     flushType,
   })
-  const totalHotWsfu = round2(fixtures.reduce((s, f) => s + f.wsfuHot, 0))
   const hotMainSized = sizeSupplyPipe({
     wsfu: Math.max(1, totalHotWsfu),
     material: supplyMaterial,
     isHot: true,
     minSize: '3/4"',
-    flushType,
+    flushType: 'flush-tank',
   })
+
+  const whRot = placedWaterHeaterSku?.rot ?? 0
+  const clampSupplyOffset = (px: number, pz: number, margin = 0.08): readonly [number, number] =>
+    walls.length > 0 ? clampToBoundsXZ(px, pz, margin) : [px, pz]
+
+  const [whColdTrunkX, whColdTrunkZ] = clampSupplyOffset(...rotateLocal2D(whPos[0], whPos[2], 0.08, 0, whRot))
+  const [whHotTrunkX, whHotTrunkZ] = clampSupplyOffset(...rotateLocal2D(whPos[0], whPos[2], -0.08, 0, whRot))
+  const [whColdInX, whColdInZ] = clampSupplyOffset(...rotateLocal2D(whPos[0], whPos[2], 0.1, 0, whRot))
+  const [whHotOutX, whHotOutZ] = clampSupplyOffset(...rotateLocal2D(whPos[0], whPos[2], -0.1, 0, whRot))
+  const [manColdInX, manColdInZ] = clampSupplyOffset(
+    ...rotateLocal2D(manifoldPos[0], manifoldPos[2], 0.085, 0, manifoldRotation),
+  )
+  const [manHotInX, manHotInZ] = clampSupplyOffset(
+    ...rotateLocal2D(manifoldPos[0], manifoldPos[2], -0.085, 0, manifoldRotation),
+  )
 
   let coldRiserId: string | undefined
   let hotRiserId: string | undefined
-  let coldTrunkOrigin: Vec3 = [whPos[0] + 0.08, 1.45, whPos[2]]
-  let hotTrunkOrigin: Vec3 = [whPos[0] - 0.08, 1.45, whPos[2]]
+  let coldTrunkOrigin: Vec3 = [whColdTrunkX, 1.45, whColdTrunkZ]
+  let hotTrunkOrigin: Vec3 = [whHotTrunkX, 1.45, whHotTrunkZ]
 
   if (emitWaterHeater && whId) {
-    const coldSourcePos: Vec3 = emitMainShutoff ? waterEntryPos : [whPos[0] + 0.1, supplyPlaneY, whPos[2]]
+    const coldSourcePos: Vec3 = emitMainShutoff ? waterEntryPos : [whColdInX, supplyPlaneY, whColdInZ]
     const mainColdRoute = routePressurizedPipeRun({
       from: coldSourcePos,
-      to: [whPos[0] + 0.1, 1.55, whPos[2]],
+      to: [whColdInX, 1.55, whColdInZ],
       routingPlaneY: supplyPlaneY,
       nominalSize: mainColdSized.size,
       material: supplyMaterial,
@@ -2299,8 +2322,8 @@ export function planPlumbingAutoPopulate(
     if (manifoldId) {
       // Cold Supply Header: Main Service Tee (WH cold side +0.1) -> PEX Manifold Cold Inlet (+0.085)
       const mainToManifoldCold = routePressurizedPipeRun({
-        from: [whPos[0] + 0.1, 1.55, whPos[2]],
-        to: [manifoldPos[0] + 0.085, manifoldPos[1], manifoldPos[2]],
+        from: [whColdInX, 1.55, whColdInZ],
+        to: [manColdInX, manifoldPos[1], manColdInZ],
         routingPlaneY: 1.69,
         nominalSize: mainColdSized.size,
         material: supplyMaterial,
@@ -2332,8 +2355,8 @@ export function planPlumbingAutoPopulate(
 
       // Hot Supply Header: WH Hot Outlet Nipple (-0.1) -> PEX Manifold Hot Inlet (-0.085)
       const whToManifoldHot = routePressurizedPipeRun({
-        from: [whPos[0] - 0.1, 1.55, whPos[2]],
-        to: [manifoldPos[0] - 0.085, manifoldPos[1], manifoldPos[2]],
+        from: [whHotOutX, 1.55, whHotOutZ],
+        to: [manHotInX, manifoldPos[1], manHotInZ],
         routingPlaneY: 1.65,
         nominalSize: hotMainSized.size,
         material: supplyMaterial,
@@ -2368,8 +2391,10 @@ export function planPlumbingAutoPopulate(
     // strictly inside the building footprint at the upper-story manifold / wet core.
     const riserAnchorX = manifoldId ? manifoldPos[0] : whPos[0]
     const riserAnchorZ = manifoldId ? manifoldPos[2] : whPos[2]
+    const riserRot = manifoldId ? manifoldRotation : whRot
     const riserTopY = manifoldId ? manifoldPos[1] : 1.45
-    const [coldRiserX, coldRiserZ] = clampToBoundsXZ(riserAnchorX + 0.08, riserAnchorZ, 0.15)
+    const [rawColdRiserX, rawColdRiserZ] = rotateLocal2D(riserAnchorX, riserAnchorZ, 0.08, 0, riserRot)
+    const [coldRiserX, coldRiserZ] = clampSupplyOffset(rawColdRiserX, rawColdRiserZ, 0.12)
     coldTrunkOrigin = [coldRiserX, riserTopY, coldRiserZ]
     const coldRiserRoute = routePressurizedPipeRun({
       from: [coldRiserX, supplyPlaneY, coldRiserZ],
@@ -2404,7 +2429,8 @@ export function planPlumbingAutoPopulate(
     })
 
     if (totalHotWsfu > 0) {
-      const [hotRiserX, hotRiserZ] = clampToBoundsXZ(riserAnchorX - 0.08, riserAnchorZ, 0.15)
+      const [rawHotRiserX, rawHotRiserZ] = rotateLocal2D(riserAnchorX, riserAnchorZ, -0.08, 0, riserRot)
+      const [hotRiserX, hotRiserZ] = clampSupplyOffset(rawHotRiserX, rawHotRiserZ, 0.12)
       hotTrunkOrigin = [hotRiserX, riserTopY, hotRiserZ]
       const hotRiserRoute = routePressurizedPipeRun({
         from: [hotRiserX, supplyPlaneY + 0.04, hotRiserZ],
@@ -2596,19 +2622,6 @@ export function planPlumbingAutoPopulate(
     }).fits
   }
 
-  // Prefer a 2x6 wet wall satisfying `irc-r602-6-wet-wall-fit` for the 3"/4" Main DWV Soil & Vent Stack,
-  // and guard the vertical stack centerline strictly against ALL NEC 110.26(E) electrical panel dedicated
-  // spaces, structural beams/headers/columns, and Pascal door/window openings (IRC R502.8 / R602).
-  const wetCapableWalls = walls.filter((w) =>
-    canWallFitPipe(w, mainVentSizing.recommendedSize, [stackX, 1.0, stackZ]),
-  )
-  const stackWallPool = wetCapableWalls.length > 0 ? wetCapableWalls : walls
-  const stackNearWall = nearestWallToPoint(stackX, stackZ, stackWallPool)
-  let stackPt: readonly [number, number] = stackNearWall
-    ? [round2(stackNearWall.point[0]), round2(stackNearWall.point[1])]
-    : [stackX, stackZ]
-  let stackWallId: string | undefined = stackNearWall?.wall.id
-
   const electricalDedicatedSpaces = obstacles.filter((o) => o.category === 'electrical-dedicated-space')
   const hitsElectricalDedicatedSpace = (cx: number, cz: number): boolean => {
     if (electricalDedicatedSpaces.length === 0) return false
@@ -2634,8 +2647,122 @@ export function planPlumbingAutoPopulate(
     return true
   }
 
+  const hitsUpperFloorFurnitureOrKeepout = (cx: number, cz: number, concealedInWall: boolean): boolean => {
+    if (crossTradeFloorEquip.some((eq) => Math.hypot(cx - eq.x, cz - eq.z) < 0.55)) return true
+    if (concealedInWall) return false
+    if (fixtures.some((f) => Math.hypot(cx - f.position[0], cz - f.position[2]) < 0.35)) return true
+    const pad = stackPipeRadiusM + 0.1
+    for (const n of Object.values(nodes)) {
+      if (n.visible === false || !FURNISHING_DISCOVERY_NODE_TYPES.has(n.type)) continue
+      if (!belongsToLevel(nodes, n, levelId) || !isFiniteVec3(n.position)) continue
+      if (typeof n.parentId === 'string' && wallById.has(n.parentId)) continue
+      const nx = Number(n.position[0])
+      const nz = Number(n.position[2])
+      const dimsMm = Array.isArray(n.dimensionsMm) ? (n.dimensionsMm as ReadonlyArray<number>) : undefined
+      const w =
+        typeof n.widthM === 'number' && Number.isFinite(n.widthM) && n.widthM > 0.1
+          ? n.widthM
+          : typeof n.width === 'number' && Number.isFinite(n.width) && n.width > 0.1
+            ? n.width
+            : dimsMm && typeof dimsMm[0] === 'number' && dimsMm[0] > 100
+              ? dimsMm[0] / 1000
+              : 0.8
+      const d =
+        typeof n.depthM === 'number' && Number.isFinite(n.depthM) && n.depthM > 0.1
+          ? n.depthM
+          : typeof n.depth === 'number' && Number.isFinite(n.depth) && n.depth > 0.1
+            ? n.depth
+            : dimsMm && typeof dimsMm[2] === 'number' && dimsMm[2] > 100
+              ? dimsMm[2] / 1000
+              : 0.8
+      const rot =
+        typeof n.rotation === 'number' && Number.isFinite(n.rotation)
+          ? n.rotation
+          : Array.isArray(n.rotation) && n.rotation.length >= 2 && Number.isFinite(Number(n.rotation[1]))
+            ? Number(n.rotation[1])
+            : 0
+      const dx = cx - nx
+      const dz = cz - nz
+      const cos = Math.cos(rot)
+      const sin = Math.sin(rot)
+      const lx = Math.abs(dx * cos - dz * sin)
+      const lz = Math.abs(dx * sin + dz * cos)
+      if (lx <= w / 2 + pad && lz <= d / 2 + pad) return true
+    }
+    return false
+  }
+
+  // Prefer a 2x6 wet wall satisfying `irc-r602-6-wet-wall-fit` for the 3"/4" Main DWV Soil & Vent Stack,
+  // reusing a lower-story Main Vent Stack `(sx, sz)` on upper stories whenever it lies inside the upper
+  // story's bounds and is clear of furniture/keep-outs on the upper floor.
+  const wetCapableWalls = walls.filter((w) =>
+    canWallFitPipe(w, mainVentSizing.recommendedSize, [stackX, 1.0, stackZ]),
+  )
+  const stackWallPool = wetCapableWalls.length > 0 ? wetCapableWalls : walls
+  const stackNearWall = nearestWallToPoint(stackX, stackZ, stackWallPool)
+  let stackPt: readonly [number, number] = stackNearWall
+    ? [round2(stackNearWall.point[0]), round2(stackNearWall.point[1])]
+    : [stackX, stackZ]
+  let stackWallId: string | undefined = stackNearWall?.wall.id
+  let reusedLowerStack = false
+
+  if (!isGroundStory && lowerWalledLevelIds.length > 0) {
+    const orderedLowerIds = [...lowerWalledLevelIds].reverse()
+    for (const lowLvlId of orderedLowerIds) {
+      const lowerStack = Object.values(nodes).find(
+        (n) =>
+          n.type === 'plumbing:pipe-run' &&
+          n.isMainVentStack === true &&
+          Array.isArray(n.path) &&
+          n.path.length >= 2 &&
+          isFiniteVec3(n.path[0]) &&
+          belongsToLevel(nodes, n, lowLvlId),
+      )
+      if (!lowerStack || !Array.isArray(lowerStack.path) || !isFiniteVec3(lowerStack.path[0])) continue
+      const sx = round2(Number(lowerStack.path[0][0]))
+      const sz = round2(Number(lowerStack.path[0][2]))
+      const nearUpper = nearestWallToPoint(sx, sz, walls)
+      const coincidentWall =
+        nearUpper && nearUpper.distanceM <= nearUpper.wall.thicknessM / 2 + 0.05 ? nearUpper.wall : null
+      const coincidentAlong = nearUpper && coincidentWall ? coincidentWall.lengthM * nearUpper.t : 0
+      const inUpperInterior =
+        sx >= bounds.minX + 0.08 &&
+        sx <= bounds.maxX - 0.08 &&
+        sz >= bounds.minZ + 0.08 &&
+        sz <= bounds.maxZ - 0.08
+      const onUpperWall =
+        coincidentWall !== null &&
+        sx >= bounds.minX - 0.02 &&
+        sx <= bounds.maxX + 0.02 &&
+        sz >= bounds.minZ - 0.02 &&
+        sz <= bounds.maxZ + 0.02
+      const inConcaveIndoor =
+        indoorRooms.length === 0 ||
+        coincidentWall !== null ||
+        indoorRooms.some((r) => pointInPolygon2D(sx, sz, r.polygon))
+      if (
+        (inUpperInterior || onUpperWall) &&
+        inConcaveIndoor &&
+        isStackPointClear(sx, sz, coincidentWall, coincidentAlong, 0.22) &&
+        !hitsUpperFloorFurnitureOrKeepout(sx, sz, coincidentWall !== null)
+      ) {
+        stackPt = [sx, sz]
+        stackWallId =
+          coincidentWall && canWallFitPipe(coincidentWall, mainVentSizing.recommendedSize, [sx, 1.0, sz])
+            ? coincidentWall.id
+            : undefined
+        reusedLowerStack = true
+        break
+      }
+    }
+  }
+
   const initialAlong = stackNearWall ? stackNearWall.wall.lengthM * stackNearWall.t : 0
-  if (!isStackPointClear(stackPt[0], stackPt[1], stackNearWall?.wall ?? null, initialAlong, 0.28)) {
+  if (
+    !reusedLowerStack &&
+    (!isStackPointClear(stackPt[0], stackPt[1], stackNearWall?.wall ?? null, initialAlong, 0.28) ||
+      hitsUpperFloorFurnitureOrKeepout(stackPt[0], stackPt[1], stackNearWall !== null))
+  ) {
     let cleared = false
     const fallbackWalls =
       wetCapableWalls.length > 0 && wetCapableWalls.length < walls.length
@@ -2676,7 +2803,7 @@ export function planPlumbingAutoPopulate(
       }
       pierCandidates.sort((a, b) => a.isWetCapable - b.isWetCapable || a.dist - b.dist)
       for (const pier of pierCandidates) {
-        if (isStackPointClear(pier.x, pier.z, pier.wall, pier.t, 0.24)) {
+        if (isStackPointClear(pier.x, pier.z, pier.wall, pier.t, 0.24) && !hitsUpperFloorFurnitureOrKeepout(pier.x, pier.z, true)) {
           stackPt = [pier.x, pier.z]
           stackWallId = pier.wall.id
           cleared = true
@@ -2701,7 +2828,7 @@ export function planPlumbingAutoPopulate(
             if (along < edgeMargin || along > w.lengthM - edgeMargin) continue
             const cx = round2(w.start[0] + w.ux * along)
             const cz = round2(w.start[1] + w.uz * along)
-            if (isStackPointClear(cx, cz, w, along, pad)) {
+            if (isStackPointClear(cx, cz, w, along, pad) && !hitsUpperFloorFurnitureOrKeepout(cx, cz, true)) {
               stackPt = [cx, cz]
               stackWallId = w.id
               cleared = true
@@ -2715,7 +2842,7 @@ export function planPlumbingAutoPopulate(
     }
 
     // Fallback: if every wall on the level is blocked by openings/beams/panels, place an interior pipe chase
-    // clear of ALL structural beams, headers, columns, openings, and NEC 110.26(E) dedicated spaces.
+    // clear of ALL structural beams, headers, columns, openings, furniture, and NEC 110.26(E) dedicated spaces.
     if (!cleared) {
       const [bx, bz] = stackPt
       for (const pad of [0.28, 0.14]) {
@@ -2736,7 +2863,7 @@ export function planPlumbingAutoPopulate(
             if (cx < bounds.minX + 0.15 || cx > bounds.maxX - 0.15 || cz < bounds.minZ + 0.15 || cz > bounds.maxZ - 0.15) {
               continue
             }
-            if (isStackPointClear(cx, cz, null, 0, pad)) {
+            if (isStackPointClear(cx, cz, null, 0, pad) && !hitsUpperFloorFurnitureOrKeepout(cx, cz, false)) {
               stackPt = [cx, cz]
               stackWallId = undefined
               cleared = true
@@ -2774,6 +2901,13 @@ export function planPlumbingAutoPopulate(
 
   // Route every fixture's DWV branch, Re-Vent, Cold Supply, and Hot Supply
   const supplySourcePos: Vec3 = manifoldId ? manifoldPos : [whPos[0], 1.45, whPos[2]]
+  const supplySourceRot = manifoldId ? manifoldRotation : whRot
+  const [supplyColdOutX, supplyColdOutZ] = clampSupplyOffset(
+    ...rotateLocal2D(supplySourcePos[0], supplySourcePos[2], 0.08, 0, supplySourceRot),
+  )
+  const [supplyHotOutX, supplyHotOutZ] = clampSupplyOffset(
+    ...rotateLocal2D(supplySourcePos[0], supplySourcePos[2], -0.08, 0, supplySourceRot),
+  )
   const coldSupplySourceId = manifoldId ?? whId ?? coldRiserId
   const hotSupplySourceId = manifoldId ?? whId ?? hotRiserId
   let furthestHotFixture: PlannedFixtureSpec | null = null
@@ -2902,7 +3036,7 @@ export function planPlumbingAutoPopulate(
       const coldOrigin: Vec3 =
         supplyTopology === 'trunk-and-branch' && coldTrunkSpine.length >= 2
           ? nearestPointOnSpine(coldTrunkSpine, coldTarget[0], coldTarget[2], supplyPlaneY)
-          : [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]]
+          : [supplyColdOutX, supplySourcePos[1], supplyColdOutZ]
       const coldRoute = routePressurizedPipeRun({
         from: coldOrigin,
         to: coldTarget,
@@ -2943,7 +3077,7 @@ export function planPlumbingAutoPopulate(
         material: supplyMaterial,
         isHot: true,
         minSize: fix.supplySize,
-        flushType,
+        flushType: 'flush-tank',
       })
       const rawHotTarget = getFixtureSupplyPoint(fix, 'hot')
       const [hotTx, hotTz] =
@@ -2954,7 +3088,7 @@ export function planPlumbingAutoPopulate(
       const hotOrigin: Vec3 =
         supplyTopology === 'trunk-and-branch' && hotTrunkSpine.length >= 2
           ? nearestPointOnSpine(hotTrunkSpine, hotTarget[0], hotTarget[2], supplyPlaneY + 0.04)
-          : [supplySourcePos[0] - 0.08, supplySourcePos[1], supplySourcePos[2]]
+          : [supplyHotOutX, supplySourcePos[1], supplyHotOutZ]
       const hotRoute = routePressurizedPipeRun({
         from: hotOrigin,
         to: hotTarget,
@@ -2999,7 +3133,7 @@ export function planPlumbingAutoPopulate(
     const coldOrigin: Vec3 =
       supplyTopology === 'trunk-and-branch' && coldTrunkSpine.length >= 2
         ? nearestPointOnSpine(coldTrunkSpine, fridge.pos[0], fridge.pos[2], supplyPlaneY)
-        : [supplySourcePos[0] + 0.08, supplySourcePos[1], supplySourcePos[2]]
+        : [supplyColdOutX, supplySourcePos[1], supplyColdOutZ]
     const iceRoute = routePressurizedPipeRun({
       from: coldOrigin,
       to: fridge.pos,
@@ -3173,13 +3307,22 @@ export function planPlumbingAutoPopulate(
         electricalDemand: null,
       })
     }
-    for (const target of gasTargets) {
+    const measurePolylineFt = (pts: ReadonlyArray<Vec3>): number => {
+      let mLen = 0
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1]!
+        const b = pts[i]!
+        mLen += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+      }
+      return mLen * METERS_TO_FEET
+    }
+    const prelimGasEntries = gasTargets.map((target) => {
       const prelimGasSizing = sizeFuelGasPipe({
         totalBtuh: target.btuh,
-        longestRunFt: 40,
+        longestRunFt: IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt,
         material: 'black-iron',
       })
-      let gasRoute = routePressurizedPipeRun({
+      const gasRoute = routePressurizedPipeRun({
         from: gasSourcePos,
         to: target.pos,
         routingPlaneY: supplyPlaneY - 0.06,
@@ -3191,31 +3334,53 @@ export function planPlumbingAutoPopulate(
         maxRoofYAt,
         cavityContext,
       })
-      const gasSizing = sizeFuelGasPipe({
-        totalBtuh: target.btuh,
-        longestRunFt: Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt, gasRoute.lengthFt),
-        material: 'black-iron',
-      })
-      if (gasSizing.recommendedSize !== prelimGasSizing.recommendedSize) {
-        gasRoute = routePressurizedPipeRun({
-          from: gasSourcePos,
-          to: target.pos,
-          routingPlaneY: supplyPlaneY - 0.06,
-          nominalSize: gasSizing.recommendedSize,
-          material: 'black-iron',
-          euclideanInCavity: false,
-          obstacles,
-          buildingBounds: bounds,
-          maxRoofYAt,
-          cavityContext,
-        })
+      return {
+        target,
+        currentSize: prelimGasSizing.recommendedSize,
+        gasRoute,
+        lengthFt: Math.max(gasRoute.lengthFt, measurePolylineFt(gasRoute.path)),
       }
+    })
+    for (let pass = 0; pass < 4; pass++) {
+      const networkLongestGasFt = Math.max(
+        IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt,
+        ...prelimGasEntries.map((e) => e.lengthFt),
+      )
+      let anyUpsized = false
+      for (const entry of prelimGasEntries) {
+        const gasSizing = sizeFuelGasPipe({
+          totalBtuh: entry.target.btuh,
+          longestRunFt: networkLongestGasFt,
+          material: 'black-iron',
+        })
+        if (gasSizing.recommendedSize !== entry.currentSize) {
+          entry.currentSize = gasSizing.recommendedSize
+          entry.gasRoute = routePressurizedPipeRun({
+            from: gasSourcePos,
+            to: entry.target.pos,
+            routingPlaneY: supplyPlaneY - 0.06,
+            nominalSize: gasSizing.recommendedSize,
+            material: 'black-iron',
+            euclideanInCavity: false,
+            obstacles,
+            buildingBounds: bounds,
+            maxRoofYAt,
+            cavityContext,
+          })
+          entry.lengthFt = Math.max(entry.gasRoute.lengthFt, measurePolylineFt(entry.gasRoute.path))
+          anyUpsized = true
+        }
+      }
+      if (!anyUpsized) break
+    }
+    for (const entry of prelimGasEntries) {
+      const { target, currentSize, gasRoute } = entry
       pipeRuns.push({
         id: nextPipeId(),
-        name: `${gasSizing.recommendedSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
+        name: `${currentSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
         system: 'fuel-gas',
         material: 'black-iron',
-        nominalSize: gasSizing.recommendedSize,
+        nominalSize: currentSize,
         path: gasRoute.path,
         slopeInPerFt: 0,
         dfuLoad: 0,
@@ -3367,6 +3532,7 @@ export type SingleFixtureConnectResult = {
 type ResolvedSupplySource = {
   id: string
   pos: Vec3
+  rot: number
   isManifold: boolean
   spine?: ReadonlyArray<Vec3>
 }
@@ -3579,7 +3745,7 @@ function buildLevelRoutingContext(
     if (trunk) {
       const spine = (trunk.path as Vec3[]).filter(isFiniteVec3)
       if (spine.length >= 2) {
-        return { id: trunk.id, pos: spine[0]!, isManifold: false, spine }
+        return { id: trunk.id, pos: spine[0]!, rot: 0, isManifold: false, spine }
       }
     }
     const riser = levelPipes.find(
@@ -3594,17 +3760,25 @@ function buildLevelRoutingContext(
       const pts = (riser.path as Vec3[]).filter(isFiniteVec3)
       if (pts.length >= 2) {
         const topPt = pts[pts.length - 1]!
-        return { id: riser.id, pos: [Number(topPt[0]), Number(topPt[1]), Number(topPt[2])], isManifold: false }
+        return { id: riser.id, pos: [Number(topPt[0]), Number(topPt[1]), Number(topPt[2])], rot: 0, isManifold: false }
       }
     }
     return null
   }
+
+  const readNodeYaw = (n: SceneNodeLike): number =>
+    typeof n.rotation === 'number' && Number.isFinite(n.rotation)
+      ? n.rotation
+      : Array.isArray(n.rotation) && n.rotation.length >= 2 && Number.isFinite(Number(n.rotation[1]))
+        ? Number(n.rotation[1])
+        : 0
 
   const resolveSupplyForSystem = (sys: 'cold-water' | 'hot-water'): ResolvedSupplySource | null => {
     if (manifold && isFiniteVec3(manifold.position)) {
       return {
         id: manifold.id,
         pos: [Number(manifold.position[0]), Number(manifold.position[1]), Number(manifold.position[2])],
+        rot: readNodeYaw(manifold),
         isManifold: true,
       }
     }
@@ -3614,6 +3788,7 @@ function buildLevelRoutingContext(
       return {
         id: waterHeater.id,
         pos: [Number(waterHeater.position[0]), 1.45, Number(waterHeater.position[2])],
+        rot: readNodeYaw(waterHeater),
         isManifold: false,
       }
     }
@@ -3622,6 +3797,7 @@ function buildLevelRoutingContext(
       return {
         id: lowerWaterHeater.id,
         pos: [rx, supplyPlaneY, rz],
+        rot: readNodeYaw(lowerWaterHeater),
         isManifold: false,
       }
     }
@@ -3800,10 +3976,18 @@ export function planConnectSingleFixture(
     })
     const rawTarget = getFixtureSupplyPoint(fixture, 'cold')
     const [tx, tz] = fixture.fixtureKind === 'hose-bibb' ? [rawTarget[0], rawTarget[2]] : clampXZ(rawTarget[0], rawTarget[2])
+    const [rawSrcX, rawSrcZ] = rotateLocal2D(
+      coldSupplySource.pos[0],
+      coldSupplySource.pos[2],
+      0.08,
+      0,
+      coldSupplySource.rot,
+    )
+    const [srcX, srcZ] = walls.length > 0 ? clampXZ(rawSrcX, rawSrcZ, 0.08) : [rawSrcX, rawSrcZ]
     const fromPt: Vec3 =
       coldSupplySource.spine && coldSupplySource.spine.length >= 2
         ? nearestPointOnPipeSpine(coldSupplySource.spine, tx, tz, supplyPlaneY)
-        : [coldSupplySource.pos[0] + 0.08, coldSupplySource.pos[1], coldSupplySource.pos[2]]
+        : [srcX, coldSupplySource.pos[1], srcZ]
     const route = routePressurizedPipeRun({
       from: fromPt,
       to: [tx, rawTarget[1], tz],
@@ -3845,14 +4029,22 @@ export function planConnectSingleFixture(
       material: supplyMaterial,
       isHot: true,
       minSize: fixture.supplySize,
-      flushType,
+      flushType: 'flush-tank',
     })
     const rawTarget = getFixtureSupplyPoint(fixture, 'hot')
     const [tx, tz] = fixture.fixtureKind === 'hose-bibb' ? [rawTarget[0], rawTarget[2]] : clampXZ(rawTarget[0], rawTarget[2])
+    const [rawSrcX, rawSrcZ] = rotateLocal2D(
+      hotSupplySource.pos[0],
+      hotSupplySource.pos[2],
+      -0.08,
+      0,
+      hotSupplySource.rot,
+    )
+    const [srcX, srcZ] = walls.length > 0 ? clampXZ(rawSrcX, rawSrcZ, 0.08) : [rawSrcX, rawSrcZ]
     const fromPt: Vec3 =
       hotSupplySource.spine && hotSupplySource.spine.length >= 2
         ? nearestPointOnPipeSpine(hotSupplySource.spine, tx, tz, supplyPlaneY + 0.04)
-        : [hotSupplySource.pos[0] - 0.08, hotSupplySource.pos[1], hotSupplySource.pos[2]]
+        : [srcX, hotSupplySource.pos[1], srcZ]
     const route = routePressurizedPipeRun({
       from: fromPt,
       to: [tx, rawTarget[1], tz],
@@ -3983,11 +4175,79 @@ export function planConnectSingleFixture(
   }
 }
 
+function collectConnectedFuelGasRunIds(
+  segments: ReadonlyArray<FuelGasGraphSegment>,
+  probeId: string,
+): Set<string> {
+  const segIds = new Set(segments.map((s) => s.id))
+  const bySourceNode = new Map<string, string[]>()
+  const byTargetNode = new Map<string, string[]>()
+  const undirected = new Map<string, Set<string>>()
+
+  const linkUndirected = (a: string, b: string) => {
+    if (a === b) return
+    undirected.get(a)?.add(b)
+    undirected.get(b)?.add(a)
+  }
+
+  for (const seg of segments) {
+    undirected.set(seg.id, new Set())
+    if (seg.sourceNodeId) {
+      const list = bySourceNode.get(seg.sourceNodeId)
+      if (list) list.push(seg.id)
+      else bySourceNode.set(seg.sourceNodeId, [seg.id])
+    }
+    if (seg.targetNodeId) {
+      const list = byTargetNode.get(seg.targetNodeId)
+      if (list) list.push(seg.id)
+      else byTargetNode.set(seg.targetNodeId, [seg.id])
+    }
+  }
+
+  for (const ids of bySourceNode.values()) {
+    for (let i = 1; i < ids.length; i++) linkUndirected(ids[0]!, ids[i]!)
+  }
+  for (const ids of byTargetNode.values()) {
+    for (let i = 1; i < ids.length; i++) linkUndirected(ids[0]!, ids[i]!)
+  }
+
+  for (const a of segments) {
+    if (a.targetNodeId) {
+      if (segIds.has(a.targetNodeId) && a.targetNodeId !== a.id) {
+        linkUndirected(a.id, a.targetNodeId)
+      }
+      for (const nextId of bySourceNode.get(a.targetNodeId) ?? []) {
+        if (nextId !== a.id) linkUndirected(a.id, nextId)
+      }
+    }
+    if (a.sourceNodeId && segIds.has(a.sourceNodeId) && a.sourceNodeId !== a.id) {
+      linkUndirected(a.sourceNodeId, a.id)
+    }
+  }
+
+  const visited = new Set<string>()
+  if (!undirected.has(probeId)) return visited
+  const queue: string[] = [probeId]
+  visited.add(probeId)
+  while (queue.length > 0) {
+    const curr = queue.pop()!
+    for (const nb of undirected.get(curr) ?? []) {
+      if (!visited.has(nb)) {
+        visited.add(nb)
+        queue.push(nb)
+      }
+    }
+  }
+  visited.delete(probeId)
+  return visited
+}
+
 export type PlumbingSyncResult = {
   fellBackToFullAutoPopulate: boolean
   fullPlan?: PlumbingAutoPopulatePlan
   fixtures: PlannedFixtureSpec[]
   pipeRuns: PlannedPipeRunSpec[]
+  replacedPipeIds: string[]
   newlyLinkedFurnishings: number
   connectedFixtures: number
   summary: string
@@ -4039,6 +4299,7 @@ export function planSyncPlumbingFixtures(
       fullPlan,
       fixtures: fullPlan.fixtures,
       pipeRuns: fullPlan.pipeRuns,
+      replacedPipeIds: [],
       newlyLinkedFurnishings: fullPlan.fixtures.filter((f) => Boolean(f.furnishingSourceId)).length,
       connectedFixtures: fullPlan.fixtures.length,
       summary: fullPlan.summary,
@@ -4324,7 +4585,13 @@ export function planSyncPlumbingFixtures(
   }
 
   // Also route cold-water ice-maker lines, fuel-gas lines, and 4" rigid aluminum dryer vents using the precompiled context
-  if (newIceMakers.length > 0 || newGasTargets.length > 0 || newDryers.length > 0) {
+  const replacedPipeIds: string[] = []
+  const hasExistingLevelGasPipes = levelPipes.some((p) => p.system === 'fuel-gas')
+  if (
+    newIceMakers.length > 0 ||
+    newDryers.length > 0 ||
+    (options.includeFuelGas !== false && (newGasTargets.length > 0 || hasExistingLevelGasPipes))
+  ) {
     let auxSeq = 1
     const nextAuxPipeId = () => {
       while (usedIds.has(`plumbpipe_sync_${auxSeq}`)) auxSeq += 1
@@ -4334,11 +4601,19 @@ export function planSyncPlumbingFixtures(
     }
 
     if (coldSupplySource) {
+      const [rawColdSrcX, rawColdSrcZ] = rotateLocal2D(
+        coldSupplySource.pos[0],
+        coldSupplySource.pos[2],
+        0.08,
+        0,
+        coldSupplySource.rot,
+      )
+      const [coldSrcX, coldSrcZ] = walls.length > 0 ? clampXZ(rawColdSrcX, rawColdSrcZ, 0.08) : [rawColdSrcX, rawColdSrcZ]
       for (const fridge of newIceMakers) {
         const origin: Vec3 =
           coldSupplySource.spine && coldSupplySource.spine.length >= 2
             ? nearestPointOnPipeSpine(coldSupplySource.spine, fridge.pos[0], fridge.pos[2], supplyPlaneY)
-            : [coldSupplySource.pos[0] + 0.08, coldSupplySource.pos[1], coldSupplySource.pos[2]]
+            : [coldSrcX, coldSupplySource.pos[1], coldSrcZ]
         const route = routePressurizedPipeRun({
           from: origin,
           to: fridge.pos,
@@ -4375,19 +4650,89 @@ export function planSyncPlumbingFixtures(
       }
     }
 
-    const gasMeter = Object.values(nodes).find(
-      (n) =>
-        n.type === 'plumbing:equipment' &&
-        n.equipmentKind === 'gas-meter' &&
-        belongsToLevel(nodes, n, levelId) &&
-        isFiniteVec3(n.position),
-    )
+    const gasMeter =
+      options.includeFuelGas !== false
+        ? Object.values(nodes).find(
+            (n) =>
+              n.type === 'plumbing:equipment' &&
+              n.equipmentKind === 'gas-meter' &&
+              belongsToLevel(nodes, n, levelId) &&
+              isFiniteVec3(n.position),
+          )
+        : undefined
     if (gasMeter && isFiniteVec3(gasMeter.position)) {
-      const gPos = gasMeter.position as Vec3
-      for (const target of newGasTargets) {
-        const prelim = sizeFuelGasPipe({ totalBtuh: target.btuh, longestRunFt: 40, material: 'black-iron' })
-        let gasRoute = routePressurizedPipeRun({
-          from: [Number(gPos[0]), Number(gPos[1]), Number(gPos[2])],
+      const gPos: Vec3 = [Number(gasMeter.position[0]), Number(gasMeter.position[1]), Number(gasMeter.position[2])]
+      const measurePathLengthFt = (path: ReadonlyArray<unknown>): number => {
+        let mLen = 0
+        for (let i = 1; i < path.length; i++) {
+          const a = path[i - 1]
+          const b = path[i]
+          if (isFiniteVec3(a) && isFiniteVec3(b)) {
+            mLen += Math.hypot(Number(b[0]) - Number(a[0]), Number(b[1]) - Number(a[1]), Number(b[2]) - Number(a[2]))
+          }
+        }
+        return mLen * METERS_TO_FEET
+      }
+
+      const existingGasEntries = levelPipes
+        .filter((p) => p.system === 'fuel-gas' && Array.isArray(p.path))
+        .flatMap((p) => {
+          const pts = (p.path as unknown[])
+            .filter(isFiniteVec3)
+            .map((pt) => [Number(pt[0]), Number(pt[1]), Number(pt[2])] as Vec3)
+          if (pts.length < 2) return []
+          const rawMat: PipeMaterial =
+            p.material === 'csst' || p.material === 'copper-l' || p.material === 'black-iron'
+              ? p.material
+              : 'black-iron'
+          const sizingMaterial: 'black-iron' | 'csst' = rawMat === 'csst' ? 'csst' : 'black-iron'
+          const origSize: PipeNominalSize =
+            typeof p.nominalSize === 'string' && p.nominalSize in PIPE_NOMINAL_INCHES
+              ? (p.nominalSize as PipeNominalSize)
+              : '1/2"'
+          const btuh = typeof p.gasBtuh === 'number' && Number.isFinite(p.gasBtuh) ? p.gasBtuh : 0
+          return [
+            {
+              pipe: p,
+              id: p.id,
+              currentSize: origSize,
+              material: rawMat,
+              sizingMaterial,
+              btuh,
+              currentPath: pts,
+              lengthFt: measurePathLengthFt(pts),
+              sourceNodeId: typeof p.sourceNodeId === 'string' && p.sourceNodeId ? p.sourceNodeId : undefined,
+              targetNodeId: typeof p.targetNodeId === 'string' && p.targetNodeId ? p.targetNodeId : undefined,
+              upsized: false,
+            },
+          ]
+        })
+
+      // Include any cross-level fuel-gas pipes in the graph so multi-hop developed length matches `auditScenePlumbing` 1:1
+      const levelGasIdSet = new Set(existingGasEntries.map((e) => e.id))
+      const crossLevelGasSegments: FuelGasGraphSegment[] = Object.values(nodes)
+        .filter(
+          (n) =>
+            n.type === 'plumbing:pipe-run' &&
+            n.system === 'fuel-gas' &&
+            !levelGasIdSet.has(n.id) &&
+            Array.isArray(n.path),
+        )
+        .map((n) => ({
+          id: n.id,
+          lengthFt: measurePathLengthFt(n.path as unknown[]),
+          ...(typeof n.sourceNodeId === 'string' && n.sourceNodeId ? { sourceNodeId: n.sourceNodeId } : {}),
+          ...(typeof n.targetNodeId === 'string' && n.targetNodeId ? { targetNodeId: n.targetNodeId } : {}),
+        }))
+
+      const prelimSyncGas = newGasTargets.map((target, idx) => {
+        const prelim = sizeFuelGasPipe({
+          totalBtuh: target.btuh,
+          longestRunFt: IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt,
+          material: 'black-iron',
+        })
+        const gasRoute = routePressurizedPipeRun({
+          from: gPos,
           to: target.pos,
           routingPlaneY: supplyPlaneY - 0.06,
           nominalSize: prelim.recommendedSize,
@@ -4398,31 +4743,201 @@ export function planSyncPlumbingFixtures(
           maxRoofYAt,
           cavityContext,
         })
-        const sized = sizeFuelGasPipe({
-          totalBtuh: target.btuh,
-          longestRunFt: Math.max(IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt, gasRoute.lengthFt),
-          material: 'black-iron',
-        })
-        if (sized.recommendedSize !== prelim.recommendedSize) {
-          gasRoute = routePressurizedPipeRun({
-            from: [Number(gPos[0]), Number(gPos[1]), Number(gPos[2])],
-            to: target.pos,
-            routingPlaneY: supplyPlaneY - 0.06,
-            nominalSize: sized.recommendedSize,
-            material: 'black-iron',
-            euclideanInCavity: false,
-            obstacles,
-            buildingBounds: bounds,
-            maxRoofYAt,
-            cavityContext,
-          })
+        return {
+          segId: `__sync_gas_new_${idx}`,
+          target,
+          currentSize: prelim.recommendedSize,
+          gasRoute,
+          lengthFt: Math.max(gasRoute.lengthFt, measurePathLengthFt(gasRoute.path)),
         }
+      })
+
+      const METER_PROBE_ID = '__sync_gas_meter_probe__'
+      for (let pass = 0; pass < 4; pass++) {
+        const graphSegments: FuelGasGraphSegment[] = [
+          ...crossLevelGasSegments,
+          ...existingGasEntries.map((e) => ({
+            id: e.id,
+            lengthFt: e.lengthFt,
+            ...(e.sourceNodeId ? { sourceNodeId: e.sourceNodeId } : {}),
+            ...(e.targetNodeId ? { targetNodeId: e.targetNodeId } : {}),
+          })),
+          ...prelimSyncGas.map((s) => ({
+            id: s.segId,
+            lengthFt: s.lengthFt,
+            sourceNodeId: gasMeter.id,
+            targetNodeId: s.target.sourceId,
+          })),
+          { id: METER_PROBE_ID, lengthFt: 0, sourceNodeId: gasMeter.id },
+        ]
+        const dev = computeFuelGasDevelopedLengths(graphSegments)
+        const meterComponentIds = collectConnectedFuelGasRunIds(graphSegments, METER_PROBE_ID)
+        const meterDevelopedFt = dev.byRunId.get(METER_PROBE_ID) ?? 0
+        const syncLongestGasFt = Math.max(
+          IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthPlacementFt,
+          IPC_RULE_THRESHOLDS.fuelGasMinSizingLengthAuditFt,
+          meterDevelopedFt,
+        )
+
+        let changedInPass = false
+        for (const entry of prelimSyncGas) {
+          const sized = sizeFuelGasPipe({
+            totalBtuh: entry.target.btuh,
+            longestRunFt: syncLongestGasFt,
+            material: 'black-iron',
+          })
+          if (sized.recommendedSize !== entry.currentSize) {
+            entry.currentSize = sized.recommendedSize
+            entry.gasRoute = routePressurizedPipeRun({
+              from: gPos,
+              to: entry.target.pos,
+              routingPlaneY: supplyPlaneY - 0.06,
+              nominalSize: sized.recommendedSize,
+              material: 'black-iron',
+              euclideanInCavity: false,
+              obstacles,
+              buildingBounds: bounds,
+              maxRoofYAt,
+              cavityContext,
+            })
+            entry.lengthFt = Math.max(entry.gasRoute.lengthFt, measurePathLengthFt(entry.gasRoute.path))
+            changedInPass = true
+          }
+        }
+
+        for (const existing of existingGasEntries) {
+          if (!meterComponentIds.has(existing.id) || existing.btuh <= 0) continue
+          const sized = sizeFuelGasPipe({
+            totalBtuh: existing.btuh,
+            longestRunFt: syncLongestGasFt,
+            material: existing.sizingMaterial,
+          })
+          if (comparePipeSizes(existing.currentSize, sized.recommendedSize) < 0) {
+            existing.currentSize = sized.recommendedSize
+            existing.upsized = true
+            const newRadiusM = getPipeOuterDiameterM(sized.recommendedSize, existing.material) / 2
+            if (detectPlumbingClashes(existing.currentPath, obstacles, newRadiusM).length > 0) {
+              const rerouted = routePressurizedPipeRun({
+                from: existing.currentPath[0]!,
+                to: existing.currentPath[existing.currentPath.length - 1]!,
+                routingPlaneY: existing.currentPath[0]![1] ?? supplyPlaneY - 0.06,
+                nominalSize: sized.recommendedSize,
+                material: existing.material,
+                euclideanInCavity: false,
+                obstacles,
+                buildingBounds: bounds,
+                maxRoofYAt,
+                cavityContext,
+              })
+              existing.currentPath = rerouted.path
+              existing.lengthFt = Math.max(rerouted.lengthFt, measurePathLengthFt(rerouted.path))
+            }
+            changedInPass = true
+          }
+        }
+
+        if (!changedInPass) break
+      }
+
+      const remappedPipeIds = new Map<string, string>()
+      for (const existing of existingGasEntries) {
+        if (existing.upsized) {
+          remappedPipeIds.set(existing.id, nextAuxPipeId())
+        }
+      }
+      let expandedRemap = true
+      while (expandedRemap) {
+        expandedRemap = false
+        for (const existing of existingGasEntries) {
+          if (remappedPipeIds.has(existing.id)) continue
+          if (
+            (existing.sourceNodeId && remappedPipeIds.has(existing.sourceNodeId)) ||
+            (existing.targetNodeId && remappedPipeIds.has(existing.targetNodeId))
+          ) {
+            remappedPipeIds.set(existing.id, nextAuxPipeId())
+            expandedRemap = true
+          }
+        }
+      }
+
+      for (const existing of existingGasEntries) {
+        const replacementId = remappedPipeIds.get(existing.id)
+        if (!replacementId) continue
+        replacedPipeIds.push(existing.id)
+        const nextSourceId = existing.sourceNodeId
+          ? (remappedPipeIds.get(existing.sourceNodeId) ?? existing.sourceNodeId)
+          : undefined
+        const nextTargetId = existing.targetNodeId
+          ? (remappedPipeIds.get(existing.targetNodeId) ?? existing.targetNodeId)
+          : undefined
+        const rawWallId = typeof existing.pipe.wallId === 'string' ? existing.pipe.wallId : undefined
+        const hostWall = rawWallId ? wallById.get(rawWallId) : undefined
+        let safeWallId: string | undefined
+        if (hostWall) {
+          const wallRule = ctx.bones.wallRules.get(hostWall.id)
+          const effThickM = resolveEffectiveWallThicknessM(hostWall.thicknessM, ctx.bones, wallRule)
+          const fit = checkWetWallPipeFit({
+            wallThicknessM: effThickM,
+            pipeSize: existing.currentSize,
+            material: existing.material,
+            isLoadBearing: wallRule?.isLoadBearing ?? false,
+          })
+          const declFit = evaluatePlacementCandidate(
+            [ctx.wetWallFitRule],
+            {
+              id: replacementId,
+              kind: 'plumbing:pipe-run',
+              system: 'fuel-gas',
+              pos: existing.currentPath[0] ?? [0, 0, 0],
+              nominalSizeIn: PIPE_NOMINAL_INCHES[existing.currentSize] ?? 0.5,
+              wallThicknessM: effThickM,
+            },
+            'placement',
+          )
+          if (fit.fits && declFit.legal) {
+            safeWallId = hostWall.id
+          }
+        }
+        const rawName =
+          typeof existing.pipe.name === 'string' && existing.pipe.name.trim()
+            ? existing.pipe.name.trim()
+            : `Fuel Gas Line (${Math.round(existing.btuh / 1000)} kBTU/hr, IFGC 402.4)`
+        const updatedName = existing.upsized
+          ? /^\d+(?:-\d+\/\d+|\/\d+)?"\s+/.test(rawName)
+            ? rawName.replace(/^\d+(?:-\d+\/\d+|\/\d+)?"/, existing.currentSize)
+            : `${existing.currentSize} ${rawName}`
+          : rawName
+        allPipeRuns.push({
+          id: replacementId,
+          name: updatedName,
+          system: 'fuel-gas',
+          material: existing.material,
+          nominalSize: existing.currentSize,
+          path: existing.currentPath,
+          slopeInPerFt: typeof existing.pipe.slopeInPerFt === 'number' ? existing.pipe.slopeInPerFt : 0,
+          dfuLoad: 0,
+          wsfuLoad: 0,
+          gasBtuh: existing.btuh,
+          ...(nextSourceId !== undefined ? { sourceNodeId: nextSourceId } : {}),
+          ...(nextTargetId !== undefined ? { targetNodeId: nextTargetId } : {}),
+          hasCleanout: Boolean(existing.pipe.hasCleanout),
+          hasSedimentTrap: typeof existing.pipe.hasSedimentTrap === 'boolean' ? existing.pipe.hasSedimentTrap : true,
+          hasShutoffWithin6Ft:
+            typeof existing.pipe.hasShutoffWithin6Ft === 'boolean' ? existing.pipe.hasShutoffWithin6Ft : true,
+          isHorizontalSanTee: Boolean(existing.pipe.isHorizontalSanTee),
+          isMainVentStack: false,
+          ...(safeWallId !== undefined ? { wallId: safeWallId } : {}),
+        })
+      }
+
+      for (const entry of prelimSyncGas) {
+        const { target, currentSize, gasRoute } = entry
         allPipeRuns.push({
           id: nextAuxPipeId(),
-          name: `${sized.recommendedSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
+          name: `${currentSize} Fuel Gas Line (${target.name}, ${Math.round(target.btuh / 1000)} kBTU/hr, IFGC 402.4)`,
           system: 'fuel-gas',
           material: 'black-iron',
-          nominalSize: sized.recommendedSize,
+          nominalSize: currentSize,
           path: gasRoute.path,
           slopeInPerFt: 0,
           dfuLoad: 0,
@@ -4545,11 +5060,12 @@ export function planSyncPlumbingFixtures(
     fellBackToFullAutoPopulate: false,
     fixtures: newFixtures,
     pipeRuns: allPipeRuns,
+    replacedPipeIds,
     newlyLinkedFurnishings,
     connectedFixtures,
     summary:
       newFixtures.length === 0 && allPipeRuns.length === 0
         ? 'All placed furnishings and plumbing fixtures on this level are already connected.'
-        : `Synced ${newlyLinkedFurnishings} real-world fixture(s) (${newFixtures.length} rough-in(s)) and routed ${allPipeRuns.length} supply/DWV/vent pipe run(s) across ${connectedFixtures} fixture(s).`,
+        : `Synced ${newlyLinkedFurnishings} real-world fixture(s) (${newFixtures.length} rough-in(s)) and routed ${allPipeRuns.length} supply/DWV/vent/gas pipe run(s) across ${connectedFixtures} fixture(s)${replacedPipeIds.length > 0 ? ` (upsized ${replacedPipeIds.length} existing gas run(s) for IFGC 402.4 longest length)` : ''}.`,
   }
 }

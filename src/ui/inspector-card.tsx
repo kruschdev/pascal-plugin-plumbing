@@ -19,6 +19,7 @@ import {
 } from '../ipc/framing-interop'
 import { extractWallSegments, measureDrainPathSlope, polylineLengthM } from '../ipc/routing'
 import { resolveNodeElectricalDemand } from '../ipc/schedule'
+import { calculateSupplyHydraulics, wsfuToGpm } from '../ipc/sizing'
 import { METERS_TO_FEET, type PipeMaterial, type PipeNominalSize, round2 } from '../ipc/tables'
 import { PLUMBING_SCHEDULE_VIEW_ID } from './plumbing-panel'
 import { usePlumbingUi } from './store'
@@ -45,19 +46,43 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
     const path = raw.path as ReadonlyArray<Vec3>
     const lengthFt = round2(polylineLengthM(path) * METERS_TO_FEET)
     const slope = raw.system === 'dwv-drain' ? measureDrainPathSlope(path) : null
+    const material = (raw.material as PipeMaterial) || 'pex-a'
+    const pipeSize = (raw.nominalSize as PipeNominalSize) || '1/2"'
+    const wsfu = typeof raw.wsfuLoad === 'number' ? raw.wsfuLoad : 0
+    let supplyHydraulics: ReturnType<typeof calculateSupplyHydraulics> | null = null
+    if (
+      (raw.system === 'cold-water' || raw.system === 'hot-water' || raw.system === 'hot-recirc') &&
+      wsfu > 0 &&
+      (material === 'pex-a' ||
+        material === 'pex-b' ||
+        material === 'copper-l' ||
+        material === 'copper-m' ||
+        material === 'cpvc')
+    ) {
+      const flushType =
+        raw.system === 'cold-water' && occupancy === 'commercial' ? 'flushometer' : 'flush-tank'
+      const gpm = wsfuToGpm(wsfu, flushType)
+      supplyHydraulics = calculateSupplyHydraulics({
+        gpm,
+        size: pipeSize,
+        material,
+        isHot: raw.system === 'hot-water' || raw.system === 'hot-recirc',
+        lengthFt: Math.max(10, lengthFt),
+      })
+    }
     const lvlId = resolveNodeLevelId(nodes, raw)
     const walls = extractWallSegments(nodes, lvlId)
     const bones = extractBonesPlumbingContext(nodes, lvlId)
     const pens = computePipeFramingPenetrations({
       pipeRunId: raw.id,
       path,
-      pipeSize: (raw.nominalSize as PipeNominalSize) || '1/2"',
-      material: (raw.material as PipeMaterial) || 'pex-a',
+      pipeSize,
+      material,
       walls,
       bonesContext: bones,
     })
-    return { lengthFt, slope, pens }
-  }, [nodes, raw])
+    return { lengthFt, slope, supplyHydraulics, pens }
+  }, [nodes, raw, occupancy])
 
   if (!raw) return null
 
@@ -118,6 +143,13 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
               label="Measured DWV Slope"
               value={`${pipeMetrics.slope.overallSlopeInPerFt}"/ft`}
               warn={pipeMetrics.slope.hasUphillSegment}
+            />
+          )}
+          {pipeMetrics.supplyHydraulics && (
+            <Row
+              label="Supply Flow / Velocity"
+              value={`${pipeMetrics.supplyHydraulics.gpm} GPM · ${pipeMetrics.supplyHydraulics.velocityFps} ft/s`}
+              warn={!pipeMetrics.supplyHydraulics.velocityOk}
             />
           )}
           <Row label="Framing Penetrations" value={`${pipeMetrics.pens.length} stud/plate bore(s)`} />
