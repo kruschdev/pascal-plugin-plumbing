@@ -320,11 +320,12 @@ export function classifyRoomName(
   if (/\bwc\d*\b|\btoilettes?\b|\baseo\b/.test(s)) return 'half-bath'
   if (/toilet/.test(s)) return 'bathroom'
   if (/butler'?s?\s*pantry|wet\s*pantry|prep\s*pantry/.test(s)) return 'kitchen'
-  if (/pantry|closet|\bw\.?\s*i\.?\s*c\.?\b|walk[-\s]*in/.test(s)) return 'other'
+  if (/\bkitchen\s+pantry\b/.test(s)) return 'other'
   if (/kitchen|cuisine|cocina|cucina|\bkuche\b|\bkueche\b/.test(s)) return 'kitchen'
   if (/laundry|mudroom|washer|buanderie|waschkuche|waschkueche|lavanderia|hauswirtschaftsraum/.test(s)) {
     return 'laundry'
   }
+  if (/pantry|closet|\bw\.?\s*i\.?\s*c\.?\b|walk[-\s]*in/.test(s)) return 'other'
   if (/utility|mech|boiler|furnace|storage/.test(s)) return 'utility'
   if (/garage|carport/.test(s)) return 'garage'
   if (/bed|nursery|guest|\bchambre\b|schlafzimmer|dormitorio/.test(s)) return 'bedroom'
