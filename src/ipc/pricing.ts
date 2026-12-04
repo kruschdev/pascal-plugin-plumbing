@@ -3,6 +3,12 @@
  * Framework-free: zero React, Three.js, or `@pascal-app/*` imports.
  */
 
+import {
+  type BomCostScope,
+  type PascalBomFragment,
+  createBomLine,
+  slugifyBomSku,
+} from '@kruschdev/pascal-mep-kernel/bom'
 import type { SceneNodeLike } from './framing-interop'
 import { type PlumbingSchedule, buildPlumbingSchedule } from './schedule'
 import {
@@ -470,4 +476,85 @@ export function formatPlumbingBomCsv(bom: PlumbingBomResult): string {
   rows.push(['Summary', 'Labor Subtotal', '', '', '', '', bom.totalLaborHours.toFixed(2), bom.subtotalLaborUsd.toFixed(2), bom.subtotalLaborUsd.toFixed(2)].join(','))
   rows.push(['Summary', 'Grand Total', '', '', '', round2(bom.subtotalMaterialUsd + bom.markupUsd + bom.taxUsd).toFixed(2), bom.totalLaborHours.toFixed(2), bom.subtotalLaborUsd.toFixed(2), bom.grandTotalUsd.toFixed(2)].join(','))
   return [header.join(','), ...rows].join('\n')
+}
+
+function classifyPlumbingBomLine(line: PlumbingBomLine): {
+  readonly costScope: BomCostScope
+  readonly csiMasterFormat?: string
+  readonly dedupeKey?: string
+} {
+  const lower = line.item.toLowerCase()
+  if (line.category === 'Fixtures') {
+    if (lower.includes('water closet') || lower.includes('toilet')) {
+      return { costScope: 'allowance', csiMasterFormat: '22 41 13', dedupeKey: 'fixture:water-closet' }
+    }
+    if (lower.includes('lavatory')) {
+      return { costScope: 'allowance', csiMasterFormat: '22 41 16', dedupeKey: 'fixture:lavatory' }
+    }
+    if (lower.includes('kitchen sink')) {
+      return { costScope: 'allowance', csiMasterFormat: '22 41 16', dedupeKey: 'fixture:kitchen-sink' }
+    }
+    if (lower.includes('bathtub') || lower.includes('tub-shower') || lower.includes('tub / shower')) {
+      return { costScope: 'allowance', csiMasterFormat: '22 41 19', dedupeKey: 'fixture:bathtub' }
+    }
+    if (lower.includes('shower')) {
+      return { costScope: 'allowance', csiMasterFormat: '22 41 19', dedupeKey: 'fixture:shower' }
+    }
+    return { costScope: 'allowance', csiMasterFormat: '22 41 00' }
+  }
+  if (line.category === 'Equipment' || line.category === 'Manifolds') {
+    return { costScope: 'assembly' }
+  }
+  if (line.category === 'Fittings & Accessories') {
+    return { costScope: 'consumable' }
+  }
+  if (/\b(?:dwv|abs|pvc|drain|vent|waste|sanitary|cast\s*iron|no-hub)\b/.test(lower)) {
+    return { costScope: 'rough-in', csiMasterFormat: '22 13 16' }
+  }
+  return { costScope: 'rough-in', csiMasterFormat: '22 11 16' }
+}
+
+/**
+ * Convert a `PlumbingBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.0`).
+ */
+export function toPlumbingPascalBom(
+  bom: PlumbingBomResult,
+  options: { readonly laborRateUsd?: number } = {},
+): PascalBomFragment {
+  const lines = bom.lines.map((line) => {
+    const meta = classifyPlumbingBomLine(line)
+    return createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: line.category,
+      costScope: meta.costScope,
+      ...(meta.csiMasterFormat ? { csiMasterFormat: meta.csiMasterFormat } : {}),
+      ...(meta.dedupeKey ? { dedupeKey: meta.dedupeKey } : {}),
+      sku: slugifyBomSku('PLB', line.item),
+      name: line.item,
+      quantity: line.quantity,
+      unit: line.unit,
+      unitMaterialUsd: line.unitMaterialUsd,
+      extendedMaterialUsd: line.materialUsd,
+      extendedLaborHours: line.laborHours,
+      laborRateUsd: options.laborRateUsd,
+      extendedLaborUsd: line.laborUsd,
+    })
+  })
+
+  return {
+    plugin: 'pascal-plugin-plumbing',
+    pluginVersion: '0.2.1',
+    laborIncluded: true,
+    lines,
+  }
+}
+
+export function buildPlumbingPascalBom(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  options: PlumbingPricingOptions = {},
+): PascalBomFragment {
+  return toPlumbingPascalBom(buildPlumbingBom(nodes, options), {
+    laborRateUsd: options.laborRateUsd,
+  })
 }
