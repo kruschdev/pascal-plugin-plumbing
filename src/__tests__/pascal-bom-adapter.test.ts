@@ -39,5 +39,26 @@ describe('pascal-plugin-plumbing BOM adapter regressions', () => {
     const frag = toPlumbingPascalBom(bom)
     expect(frag.lines[0]?.classification.csiMasterFormat).toBe('22 11 16')
     expect(frag.lines[1]?.classification.csiMasterFormat).toBe('22 13 16')
+    expect(frag.lines[0]?.cost.laborRateUsd).toBe(125)
+
+    // Fixture rough-in carrier/flange lines stay rough-in without allowance dedupeKey
+    const roughFrag = toPlumbingPascalBom({
+      ...bom,
+      lines: [
+        {
+          category: 'Fixtures',
+          item: 'Wall-Hung Water Closet Rough-In Carrier',
+          unit: 'ea',
+          quantity: 1,
+          unitMaterialUsd: 180,
+          materialUsd: 180,
+          laborHours: 2,
+          laborUsd: 250,
+          totalUsd: 430,
+        },
+      ],
+    })
+    expect(roughFrag.lines[0]?.provenance.costScope).toBe('rough-in')
+    expect(roughFrag.lines[0]?.provenance.dedupeKey).toBeUndefined()
   })
 })

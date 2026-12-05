@@ -485,6 +485,9 @@ function classifyPlumbingBomLine(line: PlumbingBomLine): {
 } {
   const lower = line.item.toLowerCase()
   if (line.category === 'Fixtures') {
+    if (/\b(?:rough-?in|carrier|flange|stub-?out)\b/.test(lower)) {
+      return { costScope: 'rough-in', csiMasterFormat: '22 41 00' }
+    }
     if (lower.includes('water closet') || lower.includes('toilet')) {
       return { costScope: 'allowance', csiMasterFormat: '22 41 13', dedupeKey: 'fixture:water-closet' }
     }
@@ -515,12 +518,16 @@ function classifyPlumbingBomLine(line: PlumbingBomLine): {
 }
 
 /**
- * Convert a `PlumbingBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.0`).
+ * Convert a `PlumbingBomResult` into a canonical `@kruschdev/pascal-mep-kernel/bom` fragment (`pascal-bom/1.x`).
  */
 export function toPlumbingPascalBom(
   bom: PlumbingBomResult,
   options: { readonly laborRateUsd?: number } = {},
 ): PascalBomFragment {
+  const effectiveLaborRate =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 125
   const lines = bom.lines.map((line) => {
     const meta = classifyPlumbingBomLine(line)
     return createBomLine({
@@ -537,7 +544,7 @@ export function toPlumbingPascalBom(
       unitMaterialUsd: line.unitMaterialUsd,
       extendedMaterialUsd: line.materialUsd,
       extendedLaborHours: line.laborHours,
-      laborRateUsd: options.laborRateUsd,
+      laborRateUsd: effectiveLaborRate,
       extendedLaborUsd: line.laborUsd,
     })
   })
@@ -554,7 +561,11 @@ export function buildPlumbingPascalBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: PlumbingPricingOptions = {},
 ): PascalBomFragment {
-  return toPlumbingPascalBom(buildPlumbingBom(nodes, options), {
-    laborRateUsd: options.laborRateUsd,
+  const effectiveLaborRate =
+    typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
+      ? Math.max(0, options.laborRateUsd)
+      : 125
+  return toPlumbingPascalBom(buildPlumbingBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
+    laborRateUsd: effectiveLaborRate,
   })
 }
