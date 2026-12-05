@@ -8,6 +8,8 @@ import {
   type PascalBomFragment,
   createBomLine,
   slugifyBomSku,
+  applyCallerInjectedPartsToFragment,
+  type CallerInjectedPart,
 } from '@kruschdev/pascal-mep-kernel/bom'
 import type { SceneNodeLike } from './framing-interop'
 import { type PlumbingSchedule, buildPlumbingSchedule } from './schedule'
@@ -557,15 +559,23 @@ export function toPlumbingPascalBom(
   }
 }
 
+export interface PascalBomBuildOptions {
+  readonly injectedParts?: readonly CallerInjectedPart[]
+}
+
 export function buildPlumbingPascalBom(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   options: PlumbingPricingOptions = {},
+  bomOptions: PascalBomBuildOptions = {},
 ): PascalBomFragment {
   const effectiveLaborRate =
     typeof options.laborRateUsd === 'number' && Number.isFinite(options.laborRateUsd)
       ? Math.max(0, options.laborRateUsd)
       : 125
-  return toPlumbingPascalBom(buildPlumbingBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
+  const fragment = toPlumbingPascalBom(buildPlumbingBom(nodes, { ...options, laborRateUsd: effectiveLaborRate }), {
     laborRateUsd: effectiveLaborRate,
   })
+  return Array.isArray(bomOptions.injectedParts) && bomOptions.injectedParts.length > 0
+    ? applyCallerInjectedPartsToFragment(fragment, bomOptions.injectedParts)
+    : fragment
 }
