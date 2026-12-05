@@ -47,6 +47,7 @@ export type PlumbingBomLine = {
   laborHours: number
   laborUsd: number
   totalUsd: number
+  nodeIds?: string[]
 }
 
 export type PlumbingBomResult = {
@@ -262,8 +263,22 @@ export function buildPlumbingBom(
       occupancy,
       ...(supplyMaterial ? { supplyMaterial } : {}),
     })
-  const all = Object.values(nodes)
+  const allEntries = Object.entries(nodes)
   const lines: PlumbingBomLine[] = []
+
+  const normalizeNodeIds = (ids: Iterable<string | undefined>): string[] => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of ids) {
+      if (typeof raw !== 'string' || raw.length === 0 || seen.has(raw)) continue
+      seen.add(raw)
+      out.push(raw)
+    }
+    return out
+  }
+
+  const resolveEntryNodeId = (key: string, node: SceneNodeLike): string =>
+    typeof node.id === 'string' && node.id.length > 0 ? node.id : key
 
   const addLine = (
     category: PlumbingBomLine['category'],
@@ -272,11 +287,13 @@ export function buildPlumbingBom(
     quantity: number,
     unitMaterialUsd: number,
     laborHours: number,
+    rawNodeIds?: Iterable<string | undefined>,
   ) => {
     if (quantity <= 0) return
     const mat = round2(quantity * unitMaterialUsd)
     const hrs = round2(laborHours)
     const lab = round2(hrs * laborRateUsd)
+    const dedupedIds = rawNodeIds ? normalizeNodeIds(rawNodeIds) : []
     lines.push({
       category,
       item,
@@ -287,71 +304,117 @@ export function buildPlumbingBom(
       laborHours: hrs,
       laborUsd: lab,
       totalUsd: round2(mat + lab),
+      ...(dedupedIds.length > 0 ? { nodeIds: dedupedIds } : {}),
     })
   }
 
   // 1. Equipment (separate roughInOnly SKU-linked units so real-world water heater SKUs aren't double-billed)
   const eqFullCounts = new Map<EquipmentKind, number>()
   const eqRoughOnlyCounts = new Map<EquipmentKind, number>()
-  for (const n of all) {
+  const eqFullNodeIds = new Map<EquipmentKind, string[]>()
+  const eqRoughOnlyNodeIds = new Map<EquipmentKind, string[]>()
+  for (const [key, n] of allEntries) {
     if (n.type !== 'plumbing:equipment') continue
+    const nid = resolveEntryNodeId(key, n)
     const k = (n.equipmentKind as EquipmentKind) || 'water-heater-tank-electric'
     if (n.roughInOnly === true) {
       eqRoughOnlyCounts.set(k, (eqRoughOnlyCounts.get(k) ?? 0) + 1)
+      const list = eqRoughOnlyNodeIds.get(k) ?? []
+      list.push(nid)
+      eqRoughOnlyNodeIds.set(k, list)
     } else {
       eqFullCounts.set(k, (eqFullCounts.get(k) ?? 0) + 1)
+      const list = eqFullNodeIds.get(k) ?? []
+      list.push(nid)
+      eqFullNodeIds.set(k, list)
     }
   }
   for (const [k, qty] of eqFullCounts) {
     const p = EQUIPMENT_PRICES[k] ?? { mat: 350, hrs: 2.5, label: k }
-    addLine('Equipment', p.label, 'ea', qty, p.mat, qty * p.hrs)
+    addLine('Equipment', p.label, 'ea', qty, p.mat, qty * p.hrs, eqFullNodeIds.get(k))
   }
   for (const [k, qty] of eqRoughOnlyCounts) {
     const p = EQUIPMENT_PRICES[k] ?? { mat: 350, hrs: 2.5, label: k }
-    addLine('Equipment', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.25), round2(qty * p.hrs * 0.55))
+    addLine('Equipment', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.25), round2(qty * p.hrs * 0.55), eqRoughOnlyNodeIds.get(k))
   }
 
   // 2. Manifolds (separate roughInOnly SKU-linked manifolds so catalog SKUs aren't double-billed)
   const manFullCounts = new Map<ManifoldKind, number>()
   const manRoughOnlyCounts = new Map<ManifoldKind, number>()
-  for (const n of all) {
+  const manFullNodeIds = new Map<ManifoldKind, string[]>()
+  const manRoughOnlyNodeIds = new Map<ManifoldKind, string[]>()
+  for (const [key, n] of allEntries) {
     if (n.type !== 'plumbing:manifold') continue
+    const nid = resolveEntryNodeId(key, n)
     const k = (n.manifoldKind as ManifoldKind) || 'pex-homerun'
     if (n.roughInOnly === true) {
       manRoughOnlyCounts.set(k, (manRoughOnlyCounts.get(k) ?? 0) + 1)
+      const list = manRoughOnlyNodeIds.get(k) ?? []
+      list.push(nid)
+      manRoughOnlyNodeIds.set(k, list)
     } else {
       manFullCounts.set(k, (manFullCounts.get(k) ?? 0) + 1)
+      const list = manFullNodeIds.get(k) ?? []
+      list.push(nid)
+      manFullNodeIds.set(k, list)
     }
   }
   for (const [k, qty] of manFullCounts) {
     const p = MANIFOLD_PRICES[k] ?? { mat: 295, hrs: 3.0, label: k }
-    addLine('Manifolds', p.label, 'ea', qty, p.mat, qty * p.hrs)
+    addLine('Manifolds', p.label, 'ea', qty, p.mat, qty * p.hrs, manFullNodeIds.get(k))
   }
   for (const [k, qty] of manRoughOnlyCounts) {
     const p = MANIFOLD_PRICES[k] ?? { mat: 295, hrs: 3.0, label: k }
-    addLine('Manifolds', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55))
+    addLine('Manifolds', `${p.label} (rough-in connection, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55), manRoughOnlyNodeIds.get(k))
   }
 
   // 3. Fixtures (separate linked real-world SKU/furnishing rough-in-only assemblies so porcelain/trim isn't double-billed)
   const fixFullCounts = new Map<FixtureKind, number>()
   const fixRoughOnlyCounts = new Map<FixtureKind, number>()
+  const fixFullNodeIds = new Map<FixtureKind, string[]>()
+  const fixRoughOnlyNodeIds = new Map<FixtureKind, string[]>()
   for (const f of schedule.fixtures) {
     if (f.roughInOnly) {
       fixRoughOnlyCounts.set(f.fixtureKind, (fixRoughOnlyCounts.get(f.fixtureKind) ?? 0) + 1)
+      const list = fixRoughOnlyNodeIds.get(f.fixtureKind) ?? []
+      list.push(f.nodeId)
+      fixRoughOnlyNodeIds.set(f.fixtureKind, list)
     } else {
       fixFullCounts.set(f.fixtureKind, (fixFullCounts.get(f.fixtureKind) ?? 0) + 1)
+      const list = fixFullNodeIds.get(f.fixtureKind) ?? []
+      list.push(f.nodeId)
+      fixFullNodeIds.set(f.fixtureKind, list)
     }
   }
   for (const [k, qty] of fixFullCounts) {
     const p = FIXTURE_ROUGH_PRICES[k] ?? { mat: 200, hrs: 2.0 }
-    addLine('Fixtures', `${k} (rough-in + trim)`, 'ea', qty, p.mat, qty * p.hrs)
+    addLine('Fixtures', `${k} (rough-in + trim)`, 'ea', qty, p.mat, qty * p.hrs, fixFullNodeIds.get(k))
   }
   for (const [k, qty] of fixRoughOnlyCounts) {
     const p = FIXTURE_ROUGH_PRICES[k] ?? { mat: 200, hrs: 2.0 }
-    addLine('Fixtures', `${k} (rough-in stub-out, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55))
+    addLine('Fixtures', `${k} (rough-in stub-out, SKU linked)`, 'ea', qty, round2(p.mat * 0.35), round2(qty * p.hrs * 0.55), fixRoughOnlyNodeIds.get(k))
   }
 
   // 4. Pipe & Tubing (with 10% waste factor)
+  const pipeRunEntries: {
+    readonly nodeId: string
+    readonly system: string
+    readonly material: string
+    readonly nominalSize: string
+  }[] = []
+  const pipeRunIdsByKey = new Map<string, string[]>()
+  for (const [key, n] of allEntries) {
+    if (n.type !== 'plumbing:pipe-run' || n.visible === false) continue
+    const nid = resolveEntryNodeId(key, n)
+    const system = String(n.system || 'cold-water')
+    const material = String(n.material || 'pex-a')
+    const nominalSize = String(n.nominalSize || '1/2"')
+    pipeRunEntries.push({ nodeId: nid, system, material, nominalSize })
+    const mapKey = `${system}|${material}|${nominalSize}`
+    const list = pipeRunIdsByKey.get(mapKey) ?? []
+    list.push(nid)
+    pipeRunIdsByKey.set(mapKey, list)
+  }
   let totalPipeFt = 0
   let totalDwvFt = 0
   let totalSupplyFt = 0
@@ -372,12 +435,14 @@ export function buildPlumbingBom(
       qty,
       p.matPerUnit,
       (billedFt / 100) * p.hrsPer100Ft,
+      pipeRunIdsByKey.get(`${row.system}|${row.material}|${row.nominalSize}`),
     )
   }
 
   // 5. Fittings, Hangers, P-Traps, Cleanouts, Angle Stops & Consumables
   const externalSupplyKeys = new Set<string>()
-  for (const n of all) {
+  const externalSupplyNodeIds: string[] = []
+  for (const [key, n] of allEntries) {
     if (
       n.type === 'plumbing:pipe-run' &&
       (n.system === 'cold-water' || n.system === 'hot-water') &&
@@ -387,22 +452,33 @@ export function buildPlumbingBom(
       const target = nodes[n.targetNodeId]
       if (target && !target.type.startsWith('plumbing:')) {
         externalSupplyKeys.add(`${n.system}:${n.targetNodeId}`)
+        externalSupplyNodeIds.push(resolveEntryNodeId(key, n), resolveEntryNodeId(n.targetNodeId, target))
       }
     }
   }
   const externalSupplyStops = externalSupplyKeys.size
   const fixTotal = schedule.fixtures.length
-  const dwvFixtureCount = schedule.fixtures.filter((f) => f.drainSize !== null || f.dfu > 0).length
+  const dwvFixtures = schedule.fixtures.filter((f) => f.drainSize !== null || f.dfu > 0)
+  const dwvFixtureCount = dwvFixtures.length
+  const supplyFixtures = schedule.fixtures.filter((f) => f.supplySize !== null || f.wsfuTotal > 0)
   const supplyFixtureCount =
-    schedule.fixtures.filter((f) => f.supplySize !== null || f.wsfuTotal > 0).length + externalSupplyStops
+    supplyFixtures.length + externalSupplyStops
   const hasDwvScope = totalDwvFt > 0 || dwvFixtureCount > 0
   const hasSupplyScope = totalSupplyFt > 0 || supplyFixtureCount > 0
   if (fixTotal > 0 || totalPipeFt > 0) {
-    const pTraps = schedule.fixtures.filter(
+    const pTrapFixtures = schedule.fixtures.filter(
       (f) => FIXTURE_SPECS[f.fixtureKind]?.needsPTrap && nodes[f.nodeId]?.hasPTrap !== false,
-    ).length
+    )
+    const pTraps = pTrapFixtures.length
+    const cleanoutEntries = allEntries.filter(([, n]) => n.type === 'plumbing:pipe-run' && n.hasCleanout)
+    const dwvRunNodeIds = pipeRunEntries
+      .filter((r) => r.system === 'dwv-drain' || r.system === 'dwv-vent')
+      .map((r) => r.nodeId)
+    const supplyRunNodeIds = pipeRunEntries
+      .filter((r) => r.system === 'cold-water' || r.system === 'hot-water' || r.system === 'hot-recirc')
+      .map((r) => r.nodeId)
     const cleanouts = hasDwvScope
-      ? Math.max(2, all.filter((n) => n.type === 'plumbing:pipe-run' && n.hasCleanout).length)
+      ? Math.max(2, cleanoutEntries.length)
       : 0
     const dwvFittings = hasDwvScope ? Math.ceil(dwvFixtureCount * 3 + totalDwvFt / 10) : 0
     const supplyFittings = hasSupplyScope ? Math.ceil(supplyFixtureCount * 4 + totalSupplyFt / 15) : 0
@@ -419,18 +495,33 @@ export function buildPlumbingBom(
       'mop-sink',
       'drinking-fountain',
     ])
+    const angleStopNodeIds: string[] = []
     const angleStops =
       schedule.fixtures.reduce((sum, f) => {
         if (NO_ANGLE_STOP_FIXTURES.has(f.fixtureKind)) return sum
-        return sum + (f.wsfuCold > 0 ? 1 : 0) + (f.wsfuHot > 0 ? 1 : 0)
+        const stops = (f.wsfuCold > 0 ? 1 : 0) + (f.wsfuHot > 0 ? 1 : 0)
+        if (stops > 0) angleStopNodeIds.push(f.nodeId)
+        return sum + stops
       }, 0) + externalSupplyStops
+    angleStopNodeIds.push(...externalSupplyNodeIds)
+    const cleanoutNodeIds =
+      cleanoutEntries.length > 0
+        ? cleanoutEntries.map(([key, n]) => resolveEntryNodeId(key, n))
+        : [...dwvRunNodeIds, ...dwvFixtures.map((f) => f.nodeId)]
 
-    addLine('Fittings & Accessories', 'DWV Fittings (Wyes, Combos, Sweeps, San-Tees)', 'ea', dwvFittings, 7.5, dwvFittings * 0.08)
-    addLine('Fittings & Accessories', 'Supply Fittings & Crimp/Expansion Rings', 'ea', supplyFittings, 4.2, supplyFittings * 0.05)
-    addLine('Fittings & Accessories', 'P-Trap Assemblies (1-1/2" / 2")', 'ea', pTraps, 16, pTraps * 0.25)
-    addLine('Fittings & Accessories', 'Cleanout Tees & Brass/PVC Plugs', 'ea', cleanouts, 24, cleanouts * 0.4)
-    addLine('Fittings & Accessories', 'Quarter-Turn Angle Stops & Braided Supply Lines', 'ea', angleStops, 18, angleStops * 0.15)
-    addLine('Fittings & Accessories', 'Pipe Hangers, J-Hooks, Nail Plates & Solvent Cement', 'ea', hangers, 2.5, hangers * 0.04)
+    addLine('Fittings & Accessories', 'DWV Fittings (Wyes, Combos, Sweeps, San-Tees)', 'ea', dwvFittings, 7.5, dwvFittings * 0.08, [
+      ...dwvFixtures.map((f) => f.nodeId),
+      ...dwvRunNodeIds,
+    ])
+    addLine('Fittings & Accessories', 'Supply Fittings & Crimp/Expansion Rings', 'ea', supplyFittings, 4.2, supplyFittings * 0.05, [
+      ...supplyFixtures.map((f) => f.nodeId),
+      ...externalSupplyNodeIds,
+      ...supplyRunNodeIds,
+    ])
+    addLine('Fittings & Accessories', 'P-Trap Assemblies (1-1/2" / 2")', 'ea', pTraps, 16, pTraps * 0.25, pTrapFixtures.map((f) => f.nodeId))
+    addLine('Fittings & Accessories', 'Cleanout Tees & Brass/PVC Plugs', 'ea', cleanouts, 24, cleanouts * 0.4, cleanoutNodeIds)
+    addLine('Fittings & Accessories', 'Quarter-Turn Angle Stops & Braided Supply Lines', 'ea', angleStops, 18, angleStops * 0.15, angleStopNodeIds)
+    addLine('Fittings & Accessories', 'Pipe Hangers, J-Hooks, Nail Plates & Solvent Cement', 'ea', hangers, 2.5, hangers * 0.04, pipeRunEntries.map((r) => r.nodeId))
   }
 
   const subtotalMaterialUsd = round2(lines.reduce((s, l) => s + l.materialUsd, 0))
@@ -548,6 +639,7 @@ export function toPlumbingPascalBom(
       extendedLaborHours: line.laborHours,
       laborRateUsd: effectiveLaborRate,
       extendedLaborUsd: line.laborUsd,
+      ...(line.nodeIds && line.nodeIds.length > 0 ? { nodeIds: line.nodeIds } : {}),
     })
   })
 
