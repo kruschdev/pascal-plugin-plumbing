@@ -1,6 +1,6 @@
 {
   "name": "@kruschdev/pascal-plugin-plumbing",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Residential & Light-Commercial IPC/UPC/IFGC plumbing authoring, DFU/WSFU/gas load calculations, gravity-sloped DWV & PEX manifold routing, and code audit plugin for Pascal Editor.",
   "author": "Kevin Ruschman <kruschdev@users.noreply.github.com>",
   "license": "MIT",
@@ -44,7 +44,7 @@
     "check": "bun run check-types && bun test && bun run check:render && bun run build"
   },
   "dependencies": {
-    "@kruschdev/pascal-mep-kernel": "^0.3.0"
+    "@kruschdev/pascal-mep-kernel": "^0.4.0"
   },
   "peerDependencies": {
     "@pascal-app/core": ">=1.0.0 <2",
