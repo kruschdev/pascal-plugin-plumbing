@@ -25,6 +25,7 @@ import {
   calculateRationalRunoff,
   evaluateStormStorageBalance,
   extractSceneStormStructures,
+  getStormOutfallReachableIds,
 } from './storm-drain'
 import {
   type CodeEdition,
@@ -612,6 +613,10 @@ export function buildPlumbingSchedule(
   let stormDrain: StormDrainScheduleSummary | undefined
   if (stormStructures.length > 0 || stormPipeRows.length > 0) {
     const storage = evaluateStormStorageBalance({ structures: stormStructures })
+    const outfallReachableIds = getStormOutfallReachableIds(nodes, stormStructures)
+    const retainedStorage = evaluateStormStorageBalance({
+      structures: stormStructures.filter((s) => !outfallReachableIds.has(s.id)),
+    })
     let weightedCA = 0
     for (const s of stormStructures) {
       const a = typeof s.contributingAreaSqft === 'number' && Number.isFinite(s.contributingAreaSqft) && s.contributingAreaSqft > 0 ? s.contributingAreaSqft : 0
@@ -635,7 +640,7 @@ export function buildPlumbingSchedule(
       peakStormFlowCfs: runoff.flowCfs,
       peakStormFlowGpm: runoff.flowGpm,
       totalStorageVolumeCuFt: storage.totalStorageVolumeCuFt,
-      storageSufficient: storage.sufficient,
+      storageSufficient: retainedStorage.sufficient,
     }
   }
 

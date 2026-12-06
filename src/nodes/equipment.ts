@@ -173,7 +173,14 @@ export function getPlumbingEquipmentPorts(node: PlumbingEquipmentNode): NodePort
     }
     case 'catch-basin': {
       const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
-      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.76
+      const depth =
+        typeof node.structureDepthM === 'number' && Number.isFinite(node.structureDepthM)
+          ? Math.max(0.4, node.structureDepthM)
+          : 1.22
+      const invY =
+        typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY)
+          ? node.invertElevationY
+          : rimY - Math.min(depth - 0.25, 0.76)
       const [inX, inZ] = rotOffset(-0.31, 0)
       const [outX, outZ] = rotOffset(0.31, 0)
       return [
@@ -183,7 +190,14 @@ export function getPlumbingEquipmentPorts(node: PlumbingEquipmentNode): NodePort
     }
     case 'drop-inlet': {
       const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
-      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.66
+      const depth =
+        typeof node.structureDepthM === 'number' && Number.isFinite(node.structureDepthM)
+          ? Math.max(0.35, node.structureDepthM)
+          : 0.91
+      const invY =
+        typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY)
+          ? node.invertElevationY
+          : rimY - Math.min(depth - 0.18, 0.66)
       const [outX, outZ] = rotOffset(0.23, 0)
       return [
         { id: 'storm-out', position: [outX, invY, outZ], direction: [cos, 0, -sin], diameter: 6, system: 'storm' },
@@ -191,7 +205,14 @@ export function getPlumbingEquipmentPorts(node: PlumbingEquipmentNode): NodePort
     }
     case 'drywell': {
       const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
-      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.76
+      const depth =
+        typeof node.structureDepthM === 'number' && Number.isFinite(node.structureDepthM)
+          ? Math.max(0.6, node.structureDepthM)
+          : 1.83
+      const invY =
+        typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY)
+          ? node.invertElevationY
+          : rimY - Math.min(depth - 0.2, 0.76)
       const [inX, inZ] = rotOffset(-0.61, 0)
       const [ovX, ovZ] = rotOffset(0.61, 0)
       return [
@@ -201,7 +222,14 @@ export function getPlumbingEquipmentPorts(node: PlumbingEquipmentNode): NodePort
     }
     case 'infiltration-chamber': {
       const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
-      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.68
+      const depth =
+        typeof node.structureDepthM === 'number' && Number.isFinite(node.structureDepthM)
+          ? Math.max(0.72, node.structureDepthM)
+          : 0.76
+      const invY =
+        typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY)
+          ? node.invertElevationY
+          : rimY - Math.min(depth - 0.08, 0.68)
       const [inX, inZ] = rotOffset(0, -1.07)
       const [ovX, ovZ] = rotOffset(0, 1.07)
       return [

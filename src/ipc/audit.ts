@@ -49,6 +49,8 @@ import {
   evaluateStormStorageBalance,
   extractSceneSiteGradeSampler,
   extractSceneStormStructures,
+  getStormOutfallReachableIds,
+  getStormPipeOuterDiameterM,
 } from './storm-drain'
 import {
   type CodeEdition,
@@ -476,17 +478,46 @@ export function auditScenePlumbing(
       }
     }
 
+    // IPC 1101.3: Non-storm systems (water, gas, dryer vent, and condensate source) must never tie into storm-drain structures/piping
+    if (system !== 'storm-drain' && system !== 'dwv-drain' && system !== 'dwv-vent') {
+      const nonStormSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
+      const nonStormDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
+      const isStormEndpoint = (n: SceneNodeLike | undefined): boolean =>
+        Boolean(
+          n &&
+            ((n.type === 'plumbing:equipment' && isStormEquipmentKind(n.equipmentKind)) ||
+              (n.type === 'plumbing:pipe-run' && n.system === 'storm-drain')),
+        )
+      // Condensate may discharge INTO a storm structure/main (targetNodeId), but never draw FROM storm (sourceNodeId)
+      const invalidStormTie =
+        system === 'condensate'
+          ? isStormEndpoint(nonStormSrc)
+          : isStormEndpoint(nonStormSrc) || isStormEndpoint(nonStormDst)
+      if (invalidStormTie) {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 1101.3',
+          title: `Non-storm ${system} piping cross-connected to civil storm-drain system`,
+          detail: `${run.name ?? run.id} (${system}) connects to a civil storm-drain structure or pipe, which is strictly prohibited.`,
+          suggestedFix: 'Isolate potable water, fuel-gas, and dryer-vent runs from civil storm-drain structures and piping.',
+          nodeIds: [run.id],
+        })
+      }
+    }
+
     // DWV Drain checks
     if (system === 'dwv-drain') {
       lvlState.hasAnyDwvDrain = true
       if (lvlState.sampleDrainIds.length < 1) lvlState.sampleDrainIds.push(run.id)
 
-      // IPC 1101.3: Sanitary DWV drain must never connect to storm-drain structures
+      // IPC 1101.3: Sanitary DWV drain must never connect to storm-drain structures or storm piping
       const dwvSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
       const dwvDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
       if (
         (dwvSrc?.type === 'plumbing:equipment' && isStormEquipmentKind(dwvSrc.equipmentKind)) ||
-        (dwvDst?.type === 'plumbing:equipment' && isStormEquipmentKind(dwvDst.equipmentKind))
+        (dwvDst?.type === 'plumbing:equipment' && isStormEquipmentKind(dwvDst.equipmentKind)) ||
+        (dwvSrc?.type === 'plumbing:pipe-run' && dwvSrc.system === 'storm-drain') ||
+        (dwvDst?.type === 'plumbing:pipe-run' && dwvDst.system === 'storm-drain')
       ) {
         push({
           severity: 'error',
@@ -673,7 +704,9 @@ export function auditScenePlumbing(
       const ventDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
       if (
         (ventSrc?.type === 'plumbing:equipment' && isStormEquipmentKind(ventSrc.equipmentKind)) ||
-        (ventDst?.type === 'plumbing:equipment' && isStormEquipmentKind(ventDst.equipmentKind))
+        (ventDst?.type === 'plumbing:equipment' && isStormEquipmentKind(ventDst.equipmentKind)) ||
+        (ventSrc?.type === 'plumbing:pipe-run' && ventSrc.system === 'storm-drain') ||
+        (ventDst?.type === 'plumbing:pipe-run' && ventDst.system === 'storm-drain')
       ) {
         push({
           severity: 'error',
@@ -909,16 +942,19 @@ export function auditScenePlumbing(
     if (system === 'storm-drain') {
       const sdSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
       const sdDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
-      const isSanitaryCross = (n: SceneNodeLike | undefined): boolean =>
+      const isSanitaryCross = (n: SceneNodeLike | undefined, allowCondensate: boolean): boolean =>
         Boolean(
           n &&
             ((n.type === 'plumbing:fixture' && n.fixtureKind !== 'floor-drain') ||
               n.type === 'plumbing:manifold' ||
               (n.type === 'plumbing:equipment' &&
                 !isStormEquipmentKind(n.equipmentKind) &&
-                n.equipmentKind !== 'sump-pump')),
+                n.equipmentKind !== 'sump-pump') ||
+              (n.type === 'plumbing:pipe-run' &&
+                n.system !== 'storm-drain' &&
+                !(allowCondensate && n.system === 'condensate'))),
         )
-      if (isSanitaryCross(sdSrc) || isSanitaryCross(sdDst)) {
+      if (isSanitaryCross(sdSrc, true) || isSanitaryCross(sdDst, false)) {
         push({
           severity: 'error',
           codeRef: 'IPC 1101.3',
@@ -1039,7 +1075,10 @@ export function auditScenePlumbing(
 
       // Burial cover check against scene site grade when concrete blanket protection is not enabled
       if (siteGradeSampler.hasSiteGradeNode && run.hasConcreteBlanket !== true && path.length >= 2) {
-        const odM = getPipeOuterDiameterM(size, material)
+        const odM =
+          nominalIn >= 4 && isStormPipeMaterial(material)
+            ? getStormPipeOuterDiameterM(size as StormPipeNominalSize)
+            : getPipeOuterDiameterM(size, material)
         const minCoverReqM = 0.6096 // 24" residential civil cover minimum
         let minObservedCover = Infinity
         for (const pt of path) {
@@ -1090,32 +1129,9 @@ export function auditScenePlumbing(
       (s) => s.kind === 'drywell' || s.kind === 'infiltration-chamber',
     )
     if (hasDisposalSink) {
-      // Exclude inlets whose routed storm-drain chain discharges to an exterior outfall (no storage target)
-      const outgoingTargetById = new Map<string, string | null>()
-      for (const r of stormRuns) {
-        if (typeof r.sourceNodeId === 'string' && r.sourceNodeId.length > 0) {
-          outgoingTargetById.set(
-            r.sourceNodeId,
-            typeof r.targetNodeId === 'string' && r.targetNodeId.length > 0 ? r.targetNodeId : null,
-          )
-        }
-      }
-      const structById = new Map(stormStructures.map((s) => [s.id, s]))
-      const dischargesToOutfall = (id: string): boolean => {
-        let cur: string | null | undefined = id
-        const seen = new Set<string>()
-        while (cur && !seen.has(cur)) {
-          seen.add(cur)
-          if (!outgoingTargetById.has(cur)) return false
-          const next = outgoingTargetById.get(cur)
-          if (!next || !structById.has(next)) return true
-          const nextStruct = structById.get(next)!
-          if (nextStruct.kind === 'drywell' || nextStruct.kind === 'infiltration-chamber') return false
-          cur = next
-        }
-        return false
-      }
-      const retainedStructures = stormStructures.filter((s) => !dischargesToOutfall(s.id))
+      // Exclude structures whose routed storm-drain graph reaches an exterior outfall (handles multi-outlet & pipe tie-ins)
+      const outfallReachableIds = getStormOutfallReachableIds(nodes, stormStructures)
+      const retainedStructures = stormStructures.filter((s) => !outfallReachableIds.has(s.id))
       const storage = evaluateStormStorageBalance({ structures: retainedStructures })
       if (!storage.sufficient) {
         const sinkIds = retainedStructures

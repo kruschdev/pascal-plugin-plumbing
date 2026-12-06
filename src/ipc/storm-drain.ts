@@ -73,7 +73,7 @@ export type PlannedStormPipeRunSpec = {
   readonly nominalSize: PipeNominalSize
   readonly slopeInPerFt: number
   readonly sourceNodeId: string
-  readonly targetNodeId: string
+  readonly targetNodeId?: string
   readonly hasCleanout: boolean
   readonly xraySubSlab: boolean
   readonly contributingAreaSqft: number
@@ -137,6 +137,17 @@ export function extractSceneStormStructures(
       ? n.metadata
       : undefined) as Record<string, unknown> | undefined
 
+    const minDepthByKind: Record<string, number> = {
+      'catch-basin': 0.4,
+      'drop-inlet': 0.35,
+      drywell: 0.6,
+      'infiltration-chamber': 0.72,
+    }
+    const clampedDepth =
+      typeof n.structureDepthM === 'number' && Number.isFinite(n.structureDepthM)
+        ? Math.max(minDepthByKind[n.equipmentKind] ?? 0.4, n.structureDepthM)
+        : undefined
+
     out.push({
       id: n.id,
       kind: n.equipmentKind,
@@ -154,10 +165,7 @@ export function extractSceneStormStructures(
         typeof n.sumpDepthM === 'number' && Number.isFinite(n.sumpDepthM)
           ? n.sumpDepthM
           : undefined,
-      structureDepthM:
-        typeof n.structureDepthM === 'number' && Number.isFinite(n.structureDepthM)
-          ? n.structureDepthM
-          : undefined,
+      structureDepthM: clampedDepth,
       contributingAreaSqft:
         typeof n.contributingAreaSqft === 'number' && Number.isFinite(n.contributingAreaSqft)
           ? n.contributingAreaSqft
@@ -270,6 +278,7 @@ export function planStormDrainNetwork(
 ): PlanStormDrainNetworkResult {
   const levelId = options.levelId ?? null
   const structures = extractSceneStormStructures(nodes, levelId, options.structureIds)
+  const structureCount = structures.length
 
   if (options.outfallPoint && Array.isArray(options.outfallPoint) && options.outfallPoint.length >= 3) {
     structures.push({
@@ -335,7 +344,7 @@ export function planStormDrainNetwork(
       nominalSize: run.nominalSize,
       slopeInPerFt: run.slopeInPerFt,
       sourceNodeId: run.fromId,
-      targetNodeId: run.toId,
+      ...(run.toId !== 'sd_outfall_virtual' ? { targetNodeId: run.toId } : {}),
       hasCleanout: true,
       xraySubSlab: true,
       contributingAreaSqft: srcSched?.cumulativeAreaSqft ?? 0,
@@ -347,6 +356,67 @@ export function planStormDrainNetwork(
   return {
     network,
     pipeRuns,
-    structureCount: structures.length,
+    structureCount,
   }
+}
+
+/**
+ * Compute the set of storm structure IDs whose routed visible `storm-drain` pipe graph reaches an
+ * exterior municipal/daylight outfall (`targetNodeId` absent or pointing outside the scene).
+ *
+ * Handles both multi-outlet branches (e.g., drywell equalizer + daylight overflow) and storm
+ * lateral-to-trunk pipe tie-ins (`sd_lateral.targetNodeId === sd_trunk.id`).
+ */
+export function getStormOutfallReachableIds(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  stormStructures: readonly StormDrainStructure[],
+): ReadonlySet<string> {
+  const structIdSet = new Set(stormStructures.map((s) => s.id))
+  const outgoing = new Map<string, Array<string | null>>()
+  const addEdge = (fromId: string, toId: string | null) => {
+    let list = outgoing.get(fromId)
+    if (!list) {
+      list = []
+      outgoing.set(fromId, list)
+    }
+    list.push(toId)
+  }
+
+  for (const n of Object.values(nodes)) {
+    if (n.type !== 'plumbing:pipe-run' || n.visible === false || n.system !== 'storm-drain') continue
+    const target = typeof n.targetNodeId === 'string' && n.targetNodeId.length > 0 ? n.targetNodeId : null
+    if (typeof n.sourceNodeId === 'string' && n.sourceNodeId.length > 0) {
+      addEdge(n.sourceNodeId, target)
+    }
+    addEdge(n.id, target)
+  }
+
+  const reachesOutfall = (startId: string): boolean => {
+    const queue: string[] = [startId]
+    const visited = new Set<string>([startId])
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      const nexts = outgoing.get(cur)
+      if (!nexts) continue
+      for (const next of nexts) {
+        if (!next || !nodes[next]) return true
+        const nextNode = nodes[next]
+        const isStormPipe =
+          nextNode.type === 'plumbing:pipe-run' &&
+          nextNode.visible !== false &&
+          nextNode.system === 'storm-drain'
+        if ((structIdSet.has(next) || isStormPipe) && !visited.has(next)) {
+          visited.add(next)
+          queue.push(next)
+        }
+      }
+    }
+    return false
+  }
+
+  const out = new Set<string>()
+  for (const s of stormStructures) {
+    if (reachesOutfall(s.id)) out.add(s.id)
+  }
+  return out
 }

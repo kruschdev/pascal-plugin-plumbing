@@ -190,7 +190,7 @@ export default function PlumbingHostPanel() {
     for (const raw of Object.values(record)) {
       if (raw.type !== 'plumbing:pipe-run' || !belongsToLevel(record, raw, levelId)) continue
       const p = raw.path as ReadonlyArray<readonly [number, number, number]> | undefined
-      if (!Array.isArray(p) || !p.some((pt) => pt[1] < -0.005)) continue
+      if (!Array.isArray(p) || (raw.system !== 'storm-drain' && !p.some((pt) => pt[1] < -0.005))) continue
       if (raw.system === 'dwv-vent') continue
       subSlabTotal += 1
       if (raw.xraySubSlab === true) subSlabEnabled += 1
@@ -203,7 +203,7 @@ export default function PlumbingHostPanel() {
     for (const raw of Object.values(record)) {
       if (raw.type !== 'plumbing:pipe-run' || !belongsToLevel(record, raw, levelId)) continue
       const p = raw.path as ReadonlyArray<readonly [number, number, number]> | undefined
-      if (!Array.isArray(p) || !p.some((pt) => pt[1] < -0.005)) continue
+      if (!Array.isArray(p) || (raw.system !== 'storm-drain' && !p.some((pt) => pt[1] < -0.005))) continue
       if (raw.system === 'dwv-vent') continue
       if (Boolean(raw.xraySubSlab) !== enabled) {
         updates.push({ id: raw.id as AnyNode['id'], data: { xraySubSlab: enabled } })

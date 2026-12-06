@@ -219,7 +219,7 @@ export const plumbingAgentOperations = {
       parentId: levelId,
       visible: true,
       metadata: {},
-      position: input.position,
+      position: isStorm ? [input.position[0], rimY, input.position[2]] : input.position,
       rotation: input.rotation ?? 0,
       equipmentKind: kind,
       roomName: input.roomName ?? (isStorm ? 'Site / Civil' : 'Utility'),

@@ -6,6 +6,7 @@ import { buildPipeRunCad } from '../cad/fittings'
 import { auditScenePlumbing } from '../ipc/audit'
 import { buildPlumbingBom, buildPlumbingPascalBom } from '../ipc/pricing'
 import { buildPlumbingSchedule } from '../ipc/schedule'
+import { planStormDrainNetwork } from '../ipc/storm-drain'
 import {
   PlumbingEquipmentNode,
   PlumbingPipeRunNode,
@@ -563,5 +564,366 @@ describe('Civil Storm-Drain (SD) Gravity Routing — Catch Basins, Drop Inlets, 
       { ...cbRimNode, equipmentKind: 'catch-basin', position: [0, 0.2, 0], rimElevationY: 0.2 },
     )
     expect(posDerived.rimElevationY).toBe(0.6)
+  })
+
+  test('Round 3 Carbon audit regressions: depth clamps, shallow port sync, X/Z drag rim preservation, transition cleanup, overflowed drywells, pipe-to-pipe cross-connects, civil OD cover & virtual outfall hygiene', () => {
+    // 1. Shallow structureDepthM clamps cleanly (no cliff fallback to 1.83 m; infiltration chamber stays below y=0 rim)
+    const shallowDrywell = buildEquipmentCad({ equipmentKind: 'drywell', structureDepthM: 0.5 })
+    const shallowDwBox = new Box3().setFromObject(shallowDrywell)
+    expect(shallowDwBox.min.y).toBeGreaterThan(-0.7) // clamped to 0.6 m, NOT jumped to 1.83 m
+
+    const shallowIc = buildEquipmentCad({ equipmentKind: 'infiltration-chamber', structureDepthM: 0.45 })
+    const shallowIcBox = new Box3().setFromObject(shallowIc)
+    expect(shallowIcBox.max.y).toBeLessThanOrEqual(0.03) // arch + ribs stay under y=0.01 lid (clamped depth 0.72 m)
+
+    // 2. Shallow catch-basin snap ports align with clamped CAD boot instead of detaching below vault
+    const shallowCbNode = PlumbingEquipmentNode.parse({
+      id: 'plumbeq_cb_shallow',
+      type: 'plumbing:equipment',
+      equipmentKind: 'catch-basin',
+      position: [0, 0, 0],
+      structureDepthM: 0.5,
+    })
+    const shallowCbPorts = getPlumbingEquipmentPorts(shallowCbNode)
+    const outPort = shallowCbPorts.find((p) => p.id === 'storm-out')!
+    expect(outPort.position[1]).toBeCloseTo(-0.25, 2)
+
+    // 3. Horizontal X/Z floorplan drag preserves independent rimElevationY when position[1] is unchanged
+    const offsetCb = PlumbingEquipmentNode.parse({
+      id: 'plumbeq_cb_offset',
+      type: 'plumbing:equipment',
+      equipmentKind: 'catch-basin',
+      position: [1, 0, 1],
+      rimElevationY: -0.45,
+    })
+    const horizDrag = plumbingEquipmentParametrics.derive!(
+      { ...offsetCb, position: [4, 0, 2] },
+      { position: [4, 0, 2] },
+      offsetCb,
+    )
+    expect(horizDrag.rimElevationY).toBeUndefined()
+
+    // 4a. Switching storm equipmentKind clears stale inlet/storage fields
+    const toDrywell = plumbingEquipmentParametrics.derive!(
+      { ...offsetCb, equipmentKind: 'drywell', contributingAreaSqft: 1200, storageVolumeCuFt: 0 },
+      { equipmentKind: 'drywell' },
+      offsetCb,
+    )
+    expect(toDrywell.contributingAreaSqft).toBe(0)
+    expect(toDrywell.storageVolumeCuFt).toBeGreaterThan(0)
+
+    const toBasin = plumbingEquipmentParametrics.derive!(
+      { ...offsetCb, equipmentKind: 'catch-basin', contributingAreaSqft: 0, storageVolumeCuFt: 180 },
+      { equipmentKind: 'catch-basin' },
+      { ...offsetCb, equipmentKind: 'drywell', storageVolumeCuFt: 180 },
+    )
+    expect(toBasin.storageVolumeCuFt).toBe(0)
+    expect(toBasin.contributingAreaSqft).toBe(1200)
+
+    // 4b. Switching pipe run system AWAY from 'storm-drain' resets storm-only material & oversize civil diameter
+    const sdPipeNode = PlumbingPipeRunNode.parse({
+      id: 'plumbpipe_sd_switch',
+      type: 'plumbing:pipe-run',
+      system: 'storm-drain',
+      material: 'hdpe-storm',
+      nominalSize: '12"',
+      path: [[0, -0.8, 0], [5, -0.9, 0]],
+    })
+    const switchedToCold = plumbingPipeRunParametrics.derive!(
+      { ...sdPipeNode, system: 'cold-water' },
+      { system: 'cold-water' },
+      sdPipeNode,
+    )
+    expect(switchedToCold.material).toBe('pex-a')
+    expect(switchedToCold.nominalSize).toBe('1/2"')
+
+    // 5. Overflowed drywell (cb -> dw -> outfall) does NOT emit false detention warning, and schedule agrees on storageSufficient
+    const overflowScene: Record<string, unknown> = {
+      level_0: { id: 'level_0', type: 'level' },
+      cb_1: {
+        id: 'cb_1',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'catch-basin',
+        position: [0, 0, -2],
+        contributingAreaSqft: 2000,
+      },
+      dw_1: {
+        id: 'dw_1',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'drywell',
+        position: [5, 0, -2],
+        storageVolumeCuFt: 50,
+      },
+      sd_in: {
+        id: 'sd_in',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'cb_1',
+        targetNodeId: 'dw_1',
+        path: [[0, -0.8, -2], [5, -0.9, -2]],
+      },
+      sd_overflow: {
+        id: 'sd_overflow',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'dw_1',
+        path: [[5, -0.9, -2], [11, -1.0, -2]],
+      },
+    }
+    const overflowAudit = auditScenePlumbing(overflowScene as never)
+    expect(overflowAudit.findings.some((f) => f.codeRef === 'Civil SD / Detention')).toBe(false)
+    const overflowSched = buildPlumbingSchedule(overflowScene as never)
+    expect(overflowSched.stormDrain!.storageSufficient).toBe(true)
+
+    // 6. Sanitary cross-connection is NOT treated as an exterior storm outfall, and pipe-to-pipe tie-ins trigger IPC 1101.3
+    const crossPipeScene: Record<string, unknown> = {
+      level_0: { id: 'level_0', type: 'level' },
+      cb_1: {
+        id: 'cb_1',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'catch-basin',
+        position: [0, 0, -2],
+        contributingAreaSqft: 6000,
+      },
+      dw_tiny: {
+        id: 'dw_tiny',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'drywell',
+        position: [6, 0, -2],
+        storageVolumeCuFt: 25,
+      },
+      dwv_main: {
+        id: 'dwv_main',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'dwv-drain',
+        material: 'pvc-dwv',
+        nominalSize: '4"',
+        path: [[0, -0.5, 0], [6, -0.7, 0]],
+      },
+      sd_to_dwv: {
+        id: 'sd_to_dwv',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'cb_1',
+        targetNodeId: 'dwv_main',
+        path: [[0, -0.8, -2], [0, -0.85, 0]],
+      },
+      dwv_to_sd: {
+        id: 'dwv_to_sd',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'dwv-drain',
+        material: 'pvc-dwv',
+        nominalSize: '3"',
+        sourceNodeId: 'dwv_main',
+        targetNodeId: 'sd_to_dwv',
+        path: [[1, -0.5, 0], [1, -0.8, -1]],
+      },
+    }
+    const crossPipeAudit = auditScenePlumbing(crossPipeScene as never)
+    expect(crossPipeAudit.findings.some((f) => f.codeRef === 'IPC 1101.3' && f.nodeIds.includes('sd_to_dwv'))).toBe(true)
+    expect(crossPipeAudit.findings.some((f) => f.codeRef === 'IPC 1101.3' && f.nodeIds.includes('dwv_to_sd'))).toBe(true)
+    // cb_1 (6000 sqft) linked to in-scene dwv_main is NOT excluded as a valid storm outfall -> detention deficit still surfaces
+    expect(crossPipeAudit.findings.some((f) => f.codeRef === 'Civil SD / Detention')).toBe(true)
+
+    // 7. Burial cover check uses civil getStormPipeOuterDiameterM (15" RCP OD = 15.3" = 0.3886 m -> 0.96 - 0.3886 = 0.571 m < 0.61 m)
+    const rcpCoverScene: Record<string, unknown> = {
+      level_0: { id: 'level_0', type: 'level' },
+      grade_0: { id: 'grade_0', type: 'surfaces:site-grade', datumElevationM: 0 },
+      sd_rcp: {
+        id: 'sd_rcp',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'rcp-concrete',
+        nominalSize: '15"',
+        path: [[0, -0.96, 0], [10, -1.06, 0]],
+      },
+    }
+    const rcpCoverAudit = auditScenePlumbing(rcpCoverScene as never)
+    expect(rcpCoverAudit.findings.some((f) => f.codeRef === 'Civil SD / Min Cover')).toBe(true)
+
+    // 8. planStormDrainNetwork keeps structureCount pure & omits virtual targetNodeId; plumbing_place_equipment aligns position[1] with rimElevationY
+    const placedCb = plumbingAgentOperations.plumbing_place_equipment(
+      { level_0: { id: 'level_0', type: 'level' } as never },
+      { levelId: 'level_0', equipmentKind: 'catch-basin', position: [2, 0, -2], rimElevationY: 0.5 },
+      { activeLevelId: 'level_0' },
+    )
+    const createdCb = placedCb.changes!.create![0]!.node as unknown as Record<string, unknown>
+    expect((createdCb.position as number[])[1]).toBe(0.5)
+    expect(createdCb.rimElevationY).toBe(0.5)
+
+    const virtualOutfallPlan = planStormDrainNetwork(
+      {
+        level_0: { id: 'level_0', type: 'level' },
+        [createdCb.id as string]: createdCb as never,
+      },
+      { levelId: 'level_0', outfallPoint: [10, -1.0, -2] },
+    )
+    expect(virtualOutfallPlan.structureCount).toBe(1) // NOT 2
+    expect(virtualOutfallPlan.pipeRuns).toHaveLength(1)
+    expect(virtualOutfallPlan.pipeRuns[0]!.targetNodeId).toBeUndefined()
+
+    // 9. Phase 4 delta: storm lateral-to-trunk pipe tie-in & multi-outlet drywell both trace to outfall in audit & schedule
+    const lateralAndMultiOutletScene: Record<string, unknown> = {
+      level_0: { id: 'level_0', type: 'level' },
+      cb_lat: {
+        id: 'cb_lat',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'catch-basin',
+        position: [0, 0, -4],
+        contributingAreaSqft: 4000,
+      },
+      dw_1: {
+        id: 'dw_1',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'drywell',
+        position: [6, 0, -2],
+        storageVolumeCuFt: 40,
+      },
+      dw_2: {
+        id: 'dw_2',
+        type: 'plumbing:equipment',
+        parentId: 'level_0',
+        equipmentKind: 'drywell',
+        position: [10, 0, -2],
+        storageVolumeCuFt: 40,
+      },
+      sd_trunk: {
+        id: 'sd_trunk',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '8"',
+        sourceNodeId: 'dw_1',
+        // Daylight outfall (targetNodeId omitted)
+        path: [[6, -0.9, -2], [14, -1.0, -2]],
+      },
+      sd_equalizer: {
+        id: 'sd_equalizer',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'dw_1',
+        targetNodeId: 'dw_2', // Second outlet on dw_1 MUST NOT overwrite sd_trunk outfall edge
+        path: [[6, -0.9, -2], [10, -0.95, -2]],
+      },
+      sd_lat: {
+        id: 'sd_lat',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'cb_lat',
+        targetNodeId: 'sd_trunk', // Pipe-to-pipe lateral tie-in to outfall trunk
+        path: [[0, -0.8, -4], [6, -0.9, -2]],
+      },
+    }
+    expect(auditScenePlumbing(lateralAndMultiOutletScene as never).findings.some((f) => f.codeRef === 'Civil SD / Detention')).toBe(false)
+    expect(buildPlumbingSchedule(lateralAndMultiOutletScene as never).stormDrain!.storageSufficient).toBe(true)
+
+    // 10. Phase 4 delta: pipe-run system exit resets per-system invalid material/size & clears xraySubSlab on dwv-vent
+    const pvcStorm6 = PlumbingPipeRunNode.parse({
+      id: 'plumbpipe_pvc_sd6',
+      type: 'plumbing:pipe-run',
+      system: 'storm-drain',
+      material: 'pvc-dwv',
+      nominalSize: '6"',
+      xraySubSlab: true,
+      path: [[0, -0.8, 0], [5, -0.9, 0]],
+    })
+    const exitToCold = plumbingPipeRunParametrics.derive!(
+      { ...pvcStorm6, system: 'cold-water' },
+      { system: 'cold-water' },
+      pvcStorm6,
+    )
+    expect(exitToCold.material).toBe('pex-a')
+    expect(exitToCold.nominalSize).toBe('1/2"')
+
+    const exitToVent = plumbingPipeRunParametrics.derive!(
+      { ...pvcStorm6, system: 'dwv-vent' },
+      { system: 'dwv-vent' },
+      pvcStorm6,
+    )
+    expect(exitToVent.nominalSize).toBe('2"')
+    expect(exitToVent.xraySubSlab).toBe(false)
+
+    // Preserves valid 4" diameter when switching storm-drain -> dwv-drain
+    const storm4 = PlumbingPipeRunNode.parse({
+      id: 'plumbpipe_sd4',
+      type: 'plumbing:pipe-run',
+      system: 'storm-drain',
+      material: 'pvc-sdr35',
+      nominalSize: '4"',
+      path: [[0, -0.8, 0], [5, -0.9, 0]],
+    })
+    const exitToDwv4 = plumbingPipeRunParametrics.derive!(
+      { ...storm4, system: 'dwv-drain' },
+      { system: 'dwv-drain' },
+      storm4,
+    )
+    expect(exitToDwv4.material).toBe('pvc-dwv')
+    expect(exitToDwv4.nominalSize).toBeUndefined()
+
+    // 11. Phase 4 delta: asymmetric condensate discharge & non-storm pipe targeting storm structure trigger IPC 1101.3
+    const asymCrossScene: Record<string, unknown> = {
+      level_0: { id: 'level_0', type: 'level' },
+      cb_x: { id: 'cb_x', type: 'plumbing:equipment', parentId: 'level_0', equipmentKind: 'catch-basin', position: [0, 0, -2] },
+      cond_line: {
+        id: 'cond_line',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'condensate',
+        material: 'pvc-dwv',
+        nominalSize: '3/4"',
+        targetNodeId: 'cb_x', // Allowed: condensate draining INTO catch basin
+        path: [[0, 0.5, 0], [0, -0.5, -2]],
+      },
+      sd_into_cond: {
+        id: 'sd_into_cond',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'storm-drain',
+        material: 'hdpe-storm',
+        nominalSize: '6"',
+        sourceNodeId: 'cb_x',
+        targetNodeId: 'cond_line', // Forbidden: storm draining INTO indoor condensate
+        path: [[0, -0.8, -2], [0, -0.9, 0]],
+      },
+      cold_into_cb: {
+        id: 'cold_into_cb',
+        type: 'plumbing:pipe-run',
+        parentId: 'level_0',
+        system: 'cold-water',
+        material: 'pex-a',
+        nominalSize: '3/4"',
+        targetNodeId: 'cb_x', // Forbidden: potable water connected to storm catch basin
+        path: [[0, 1.0, 0], [0, -0.2, -2]],
+      },
+    }
+    const asymAudit = auditScenePlumbing(asymCrossScene as never)
+    expect(asymAudit.findings.some((f) => f.codeRef === 'IPC 1101.3' && f.nodeIds.includes('cond_line'))).toBe(false)
+    expect(asymAudit.findings.some((f) => f.codeRef === 'IPC 1101.3' && f.nodeIds.includes('sd_into_cond'))).toBe(true)
+    expect(asymAudit.findings.some((f) => f.codeRef === 'IPC 1101.3' && f.nodeIds.includes('cold_into_cb'))).toBe(true)
   })
 })

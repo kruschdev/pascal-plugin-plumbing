@@ -62,6 +62,7 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
       Array.isArray(patch.position) &&
       typeof patch.position[1] === 'number' &&
       Number.isFinite(patch.position[1]) &&
+      (!previous || patch.position[1] !== previous.position[1]) &&
       !('rimElevationY' in patch)
 
     const rimSync =
@@ -83,10 +84,8 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
         ...(!('hasExpansionTank' in patch) ? { hasExpansionTank: false } : {}),
         ...(!('structureDepthM' in patch) ? { structureDepthM: spec.defaultStructureDepthM } : {}),
         ...(!('sumpDepthM' in patch) ? { sumpDepthM: spec.defaultSumpDepthM } : {}),
-        ...(!('storageVolumeCuFt' in patch) && spec.defaultStorageVolumeCuFt > 0
-          ? { storageVolumeCuFt: spec.defaultStorageVolumeCuFt }
-          : {}),
-        ...(!('contributingAreaSqft' in patch) && spec.isInlet ? { contributingAreaSqft: 1200 } : {}),
+        ...(!('storageVolumeCuFt' in patch) ? { storageVolumeCuFt: spec.defaultStorageVolumeCuFt } : {}),
+        ...(!('contributingAreaSqft' in patch) ? { contributingAreaSqft: spec.isInlet ? 1200 : 0 } : {}),
       }
     }
 
@@ -234,6 +233,55 @@ export const plumbingPipeRunParametrics: ParametricDescriptor<PlumbingPipeRunNod
         ...(!('nominalSize' in patch) ? { nominalSize: '6"' as const } : {}),
         ...(!('showFramingPenetrations' in patch) ? { showFramingPenetrations: false } : {}),
         ...(!('xraySubSlab' in patch) ? { xraySubSlab: true } : {}),
+      }
+    }
+    if (sysChanged && previous?.system === 'storm-drain' && next.system !== 'storm-drain') {
+      const allowedMaterialsBySystem: Record<string, ReadonlySet<string>> = {
+        'cold-water': new Set(['pex-a', 'pex-b', 'copper-l', 'copper-m', 'cpvc']),
+        'hot-water': new Set(['pex-a', 'pex-b', 'copper-l', 'copper-m', 'cpvc']),
+        'hot-recirc': new Set(['pex-a', 'pex-b', 'copper-l', 'copper-m', 'cpvc']),
+        'dwv-drain': new Set(['pvc-dwv', 'abs-dwv', 'cast-iron']),
+        'dwv-vent': new Set(['pvc-dwv', 'abs-dwv', 'cast-iron']),
+        'fuel-gas': new Set(['black-iron', 'csst', 'copper-l']),
+        condensate: new Set(['pvc-dwv', 'cpvc', 'copper-l']),
+        'dryer-vent': new Set(['rigid-aluminum']),
+      }
+      const allowedSizesBySystem: Record<string, ReadonlySet<string>> = {
+        'cold-water': new Set(['1/2"', '3/4"', '1"', '1-1/4"', '1-1/2"', '2"']),
+        'hot-water': new Set(['1/2"', '3/4"', '1"', '1-1/4"', '1-1/2"', '2"']),
+        'hot-recirc': new Set(['1/2"', '3/4"', '1"']),
+        'dwv-drain': new Set(['1-1/4"', '1-1/2"', '2"', '3"', '4"', '6"']),
+        'dwv-vent': new Set(['1-1/4"', '1-1/2"', '2"', '3"', '4"']),
+        'fuel-gas': new Set(['1/2"', '3/4"', '1"', '1-1/4"', '1-1/2"', '2"']),
+        condensate: new Set(['3/4"', '1"', '1-1/4"']),
+        'dryer-vent': new Set(['4"']),
+      }
+      const defaultMat =
+        next.system === 'dwv-drain' || next.system === 'dwv-vent'
+          ? ('pvc-dwv' as const)
+          : next.system === 'fuel-gas'
+            ? ('black-iron' as const)
+            : next.system === 'dryer-vent'
+              ? ('rigid-aluminum' as const)
+              : next.system === 'condensate'
+                ? ('pvc-dwv' as const)
+                : ('pex-a' as const)
+      const defaultSize =
+        next.system === 'dwv-drain'
+          ? ('3"' as const)
+          : next.system === 'dwv-vent'
+            ? ('2"' as const)
+            : next.system === 'dryer-vent'
+              ? ('4"' as const)
+              : next.system === 'fuel-gas' || next.system === 'condensate'
+                ? ('3/4"' as const)
+                : ('1/2"' as const)
+      const matInvalid = !allowedMaterialsBySystem[next.system]?.has(next.material)
+      const sizeInvalid = !allowedSizesBySystem[next.system]?.has(next.nominalSize)
+      return {
+        ...(!('material' in patch) && matInvalid ? { material: defaultMat } : {}),
+        ...(!('nominalSize' in patch) && sizeInvalid ? { nominalSize: defaultSize } : {}),
+        ...(next.system === 'dwv-vent' && !('xraySubSlab' in patch) ? { xraySubSlab: false } : {}),
       }
     }
     return {}

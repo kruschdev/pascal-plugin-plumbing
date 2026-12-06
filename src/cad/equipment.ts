@@ -177,8 +177,8 @@ export function buildEquipmentCad(params: {
     case 'catch-basin': {
       // Precast concrete 24"x24" vault below grade (y=0 at rim) + cast-iron slotted traffic grate + knock-out boots
       const depth =
-        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.4
-          ? structureDepthM
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM)
+          ? Math.max(0.4, structureDepthM)
           : 1.22
       const w = 0.61
       add(new Mesh(new BoxGeometry(w, depth, w), pool.precastConcrete), 0, -depth / 2, 0)
@@ -200,8 +200,8 @@ export function buildEquipmentCad(params: {
     case 'drop-inlet': {
       // Compact 18"x18" yard / curb drop inlet basin + domed/bar cast-iron grate + side outlet bell
       const depth =
-        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.35
-          ? structureDepthM
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM)
+          ? Math.max(0.35, structureDepthM)
           : 0.91
       const w = 0.46
       add(new Mesh(new BoxGeometry(w, depth, w), pool.precastConcrete), 0, -depth / 2, 0)
@@ -218,8 +218,8 @@ export function buildEquipmentCad(params: {
     case 'drywell': {
       // Perforated 48" diameter precast concrete seepage well + crushed-stone surround + manhole inspection lid
       const depth =
-        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.6
-          ? structureDepthM
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM)
+          ? Math.max(0.6, structureDepthM)
           : 1.83
       const r = 0.61
       // Outer crushed-stone gravel envelope ring
@@ -238,9 +238,10 @@ export function buildEquipmentCad(params: {
 
     case 'infiltration-chamber': {
       // Subsurface arched corrugated polypropylene chamber (SC-740 class) on crushed-stone bedding
+      // Minimum 0.72 m depth keeps the 0.684 m arch crown + stiffening ribs safely below the y=0 grade lid
       const depth =
-        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.4
-          ? structureDepthM
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM)
+          ? Math.max(0.72, structureDepthM)
           : 0.76
       const w = 1.3
       const len = 2.13
