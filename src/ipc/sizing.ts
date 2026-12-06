@@ -42,8 +42,22 @@ export type DrainSizingResult = {
  * - >= 3": 1/8" per foot minimum (0.125 in/ft = 1.04%), 1/4" per foot preferred.
  */
 export function getMinRequiredDrainSlopeInPerFt(size: PipeNominalSize): 0.125 | 0.25 {
-  if (size === '3"' || size === '4"' || size === '6"') return IPC_RULE_THRESHOLDS.drainSlopeLargeInPerFt
+  const nominalIn = PIPE_NOMINAL_INCHES[size] ?? 2
+  if (nominalIn >= 3) return IPC_RULE_THRESHOLDS.drainSlopeLargeInPerFt
   return IPC_RULE_THRESHOLDS.drainSlopeSmallInPerFt
+}
+
+/**
+ * Minimum code slope for civil storm-drain (`SD`) gravity piping (IPC Table 1106.3 / Civil Manning):
+ * - <= 6": 1/8" per foot (0.125 in/ft = 1.04%)
+ * - >= 8": 0.06 in/ft (0.50% civil minimum; 0.40% for 15", 0.30% for 18"+).
+ */
+export function getMinRequiredStormSlopeInPerFt(size: PipeNominalSize): number {
+  const nominalIn = PIPE_NOMINAL_INCHES[size] ?? 6
+  if (nominalIn >= 18) return 0.036
+  if (nominalIn >= 15) return 0.048
+  if (nominalIn >= 8) return IPC_RULE_THRESHOLDS.stormDrainSlopeLargeInPerFt
+  return IPC_RULE_THRESHOLDS.stormDrainSlopeSmallInPerFt
 }
 
 /**

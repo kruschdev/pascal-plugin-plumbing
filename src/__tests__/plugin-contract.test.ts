@@ -44,7 +44,7 @@ describe('Pascal Plugin API v1 Contracts (`krusch:plumbing`)', () => {
   })
 
   test('E-016 agent tools & operations execute full headless autopopulate + load + audit workflow', () => {
-    expect(plumbingAgentTools.tools.length).toBe(8)
+    expect(plumbingAgentTools.tools.length).toBe(9)
     const scene = {
       level_0: { id: 'level_0', type: 'level' },
       w1: { id: 'w1', type: 'wall', parentId: 'level_0', start: [0, 0], end: [6, 0], thickness: 0.165, height: 2.6 },

@@ -114,6 +114,7 @@ export const plumbingChatExtension: PluginChatExtension = {
     plumbing_route_pipe: () => import('./ui/chat-card'),
     plumbing_calculate_loads: () => import('./ui/chat-card'),
     plumbing_autopopulate: () => import('./ui/chat-card'),
+    plumbing_route_storm_drain: () => import('./ui/chat-card'),
   },
   actions: [
     {

@@ -163,6 +163,51 @@ const IFGC_402_4_FUEL_GAS_MAX_LEN_RULE: RoutingConstraintRule = {
   },
 }
 
+const IPC_1106_3_STORM_SLOPE_SMALL_RULE: RoutingConstraintRule = {
+  id: 'ipc-1106-3-storm-drain-slope-small',
+  kind: 'routing-constraint',
+  trade: 'plumbing',
+  codeRef: 'IPC 1106.3 / Civil SD',
+  severity: 'error',
+  category: 'storm-drain',
+  title: 'Storm drain (<= 6") slope below 1/8" per foot (1.04%) minimum',
+  suggestedFix: 'Increase downward storm-drain pitch to at least 0.125"/ft (1.04%) per IPC Table 1106.3.',
+  params: {
+    targetSystems: ['storm-drain-small'],
+    minSlopeInPerFt: 0.125,
+  },
+}
+
+const IPC_1106_3_STORM_SLOPE_LARGE_RULE: RoutingConstraintRule = {
+  id: 'ipc-1106-3-storm-drain-slope-large',
+  kind: 'routing-constraint',
+  trade: 'plumbing',
+  codeRef: 'IPC 1106.3 / Civil SD',
+  severity: 'error',
+  category: 'storm-drain',
+  title: 'Storm drain (>= 8") slope below 0.50% (0.06"/ft) civil minimum',
+  suggestedFix: 'Increase downward storm-drain pitch to at least 0.50% (0.06"/ft) to maintain >= 2.0 ft/s self-cleansing flow.',
+  params: {
+    targetSystems: ['storm-drain-large'],
+    minSlopeInPerFt: 0.06,
+  },
+}
+
+const IPC_1102_4_STORM_MATERIAL_RULE: MaterialPolicyRule = {
+  id: 'ipc-1102-4-storm-drain-material',
+  kind: 'material-policy',
+  trade: 'plumbing',
+  codeRef: 'IPC 1102.4',
+  severity: 'error',
+  category: 'storm-drain',
+  title: 'Underground storm-drain pipe must use approved civil drainage material',
+  suggestedFix: 'Use HDPE (N-12), PVC SDR-35, RCP concrete, PVC/ABS DWV, or cast-iron for underground storm drains.',
+  params: {
+    targetSystems: ['storm-drain'],
+    requiredMaterials: ['hdpe-storm', 'pvc-sdr35', 'rcp-concrete', 'pvc-dwv', 'abs-dwv', 'cast-iron'],
+  },
+}
+
 /**
  * Authoritative single-source IPC / IRC / IFGC declarative code rule table (`INV-MEP-08`).
  */
@@ -176,6 +221,9 @@ export const IPC_DECLARATIVE_RULES: readonly DeclarativeRule[] = Object.freeze([
   IRC_M1502_4_DRYER_VENT_RULE,
   IRC_M1502_4_1_DRYER_VENT_MATERIAL_RULE,
   IFGC_402_4_FUEL_GAS_MAX_LEN_RULE,
+  IPC_1106_3_STORM_SLOPE_SMALL_RULE,
+  IPC_1106_3_STORM_SLOPE_LARGE_RULE,
+  IPC_1102_4_STORM_MATERIAL_RULE,
 ])
 
 const ruleValidation = validateRuleTable(IPC_DECLARATIVE_RULES)
@@ -193,6 +241,9 @@ export type IpcRuleId =
   | 'irc-m1502-4-dryer-vent'
   | 'irc-m1502-4-1-dryer-vent-material'
   | 'ifgc-402-4-fuel-gas-max-len'
+  | 'ipc-1106-3-storm-drain-slope-small'
+  | 'ipc-1106-3-storm-drain-slope-large'
+  | 'ipc-1102-4-storm-drain-material'
 
 export type IpcRuleByIdMap = {
   readonly 'ipc-704-1-drain-slope-small': RoutingConstraintRule
@@ -204,6 +255,9 @@ export type IpcRuleByIdMap = {
   readonly 'irc-m1502-4-dryer-vent': RoutingConstraintRule
   readonly 'irc-m1502-4-1-dryer-vent-material': MaterialPolicyRule
   readonly 'ifgc-402-4-fuel-gas-max-len': RoutingConstraintRule
+  readonly 'ipc-1106-3-storm-drain-slope-small': RoutingConstraintRule
+  readonly 'ipc-1106-3-storm-drain-slope-large': RoutingConstraintRule
+  readonly 'ipc-1102-4-storm-drain-material': MaterialPolicyRule
 }
 
 const IPC_RULES_BY_ID: IpcRuleByIdMap = {
@@ -216,6 +270,9 @@ const IPC_RULES_BY_ID: IpcRuleByIdMap = {
   'irc-m1502-4-dryer-vent': IRC_M1502_4_DRYER_VENT_RULE,
   'irc-m1502-4-1-dryer-vent-material': IRC_M1502_4_1_DRYER_VENT_MATERIAL_RULE,
   'ifgc-402-4-fuel-gas-max-len': IFGC_402_4_FUEL_GAS_MAX_LEN_RULE,
+  'ipc-1106-3-storm-drain-slope-small': IPC_1106_3_STORM_SLOPE_SMALL_RULE,
+  'ipc-1106-3-storm-drain-slope-large': IPC_1106_3_STORM_SLOPE_LARGE_RULE,
+  'ipc-1102-4-storm-drain-material': IPC_1102_4_STORM_MATERIAL_RULE,
 }
 
 /**
@@ -255,6 +312,9 @@ export const IPC_RULE_THRESHOLDS = Object.freeze({
   /** Unified IFGC 402.4 minimum sizing table row: 10 ft statutory audit floor, 15 ft conservative placement floor (>= audit). */
   fuelGasMinSizingLengthAuditFt: 10,
   fuelGasMinSizingLengthPlacementFt: 15,
+  stormDrainSlopeSmallInPerFt: IPC_1106_3_STORM_SLOPE_SMALL_RULE.params.minSlopeInPerFt as 0.125,
+  stormDrainSlopeLargeInPerFt: IPC_1106_3_STORM_SLOPE_LARGE_RULE.params.minSlopeInPerFt as 0.06,
+  stormDrainRequiredMaterials: IPC_1102_4_STORM_MATERIAL_RULE.params.requiredMaterials!,
 })
 
 /**

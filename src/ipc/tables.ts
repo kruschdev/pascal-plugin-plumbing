@@ -22,6 +22,7 @@ export type PlumbingSystem =
   | 'fuel-gas'
   | 'condensate'
   | 'dryer-vent'
+  | 'storm-drain'
 
 export type PipeMaterial =
   | 'pex-a'
@@ -35,6 +36,9 @@ export type PipeMaterial =
   | 'csst'
   | 'black-iron'
   | 'rigid-aluminum'
+  | 'hdpe-storm'
+  | 'pvc-sdr35'
+  | 'rcp-concrete'
 
 export type PipeNominalSize =
   | '3/8"'
@@ -48,6 +52,12 @@ export type PipeNominalSize =
   | '3"'
   | '4"'
   | '6"'
+  | '8"'
+  | '10"'
+  | '12"'
+  | '15"'
+  | '18"'
+  | '24"'
 
 export const PIPE_SIZE_ORDER: readonly PipeNominalSize[] = [
   '3/8"',
@@ -61,6 +71,12 @@ export const PIPE_SIZE_ORDER: readonly PipeNominalSize[] = [
   '3"',
   '4"',
   '6"',
+  '8"',
+  '10"',
+  '12"',
+  '15"',
+  '18"',
+  '24"',
 ] as const
 
 export const PIPE_NOMINAL_INCHES: Readonly<Record<PipeNominalSize, number>> = {
@@ -75,11 +91,17 @@ export const PIPE_NOMINAL_INCHES: Readonly<Record<PipeNominalSize, number>> = {
   '3"': 3.0,
   '4"': 4.0,
   '6"': 6.0,
+  '8"': 8.0,
+  '10"': 10.0,
+  '12"': 12.0,
+  '15"': 15.0,
+  '18"': 18.0,
+  '24"': 24.0,
 }
 
 /**
  * Actual outer diameter (inches) for stud-boring and 3D CAD rendering.
- * Copper/PEX CTS vs IPS Sch-40 PVC/ABS/Black-Iron.
+ * Copper/PEX CTS vs IPS Sch-40 PVC/ABS/Black-Iron/Civil Storm Pipe.
  */
 export const PIPE_OD_INCHES: Readonly<Record<PipeNominalSize, { cts: number; ips: number }>> = {
   '3/8"': { cts: 0.5, ips: 0.675 },
@@ -93,6 +115,12 @@ export const PIPE_OD_INCHES: Readonly<Record<PipeNominalSize, { cts: number; ips
   '3"': { cts: 3.125, ips: 3.5 },
   '4"': { cts: 4.125, ips: 4.5 },
   '6"': { cts: 6.125, ips: 6.625 },
+  '8"': { cts: 8.125, ips: 8.625 },
+  '10"': { cts: 10.125, ips: 10.75 },
+  '12"': { cts: 12.125, ips: 12.75 },
+  '15"': { cts: 15.125, ips: 15.3 },
+  '18"': { cts: 18.125, ips: 18.7 },
+  '24"': { cts: 24.125, ips: 24.8 },
 }
 
 /**
@@ -215,6 +243,43 @@ export type EquipmentKind =
   | 'recirc-pump'
   | 'gas-meter'
   | 'backwater-valve'
+  | 'catch-basin'
+  | 'drop-inlet'
+  | 'drywell'
+  | 'infiltration-chamber'
+
+export type StormEquipmentKind =
+  | 'catch-basin'
+  | 'drop-inlet'
+  | 'drywell'
+  | 'infiltration-chamber'
+
+export const STORM_EQUIPMENT_KINDS: readonly StormEquipmentKind[] = [
+  'catch-basin',
+  'drop-inlet',
+  'drywell',
+  'infiltration-chamber',
+] as const
+
+export function isStormEquipmentKind(kind: unknown): kind is StormEquipmentKind {
+  return (
+    kind === 'catch-basin' ||
+    kind === 'drop-inlet' ||
+    kind === 'drywell' ||
+    kind === 'infiltration-chamber'
+  )
+}
+
+export function isStormPipeMaterial(material: unknown): boolean {
+  return (
+    material === 'hdpe-storm' ||
+    material === 'pvc-sdr35' ||
+    material === 'rcp-concrete' ||
+    material === 'pvc-dwv' ||
+    material === 'abs-dwv' ||
+    material === 'cast-iron'
+  )
+}
 
 export type ManifoldKind = 'pex-homerun' | 'copper-header' | 'gas-csst'
 
@@ -692,6 +757,26 @@ export const IFGC_GAS_CSST_KBTUH: ReadonlyArray<{
   { maxLengthFt: 200, capacityBySize: { '1/2"': 26, '3/4"': 67, '1"': 158, '1-1/4"': 315 } },
 ]
 
+/**
+ * IPC Table 1106.3 — Horizontal Storm Drainage Piping maximum horizontally projected drainage area (sq ft)
+ * at 1 in/hr rainfall rate by nominal diameter and slope.
+ */
+export const IPC_STORM_DRAIN_HORIZONTAL_SQFT: ReadonlyArray<{
+  size: PipeNominalSize
+  slopeSixteenth: number | null // 1/16" per foot (0.52%)
+  slopeEighth: number // 1/8" per foot (1.04%)
+  slopeQuarter: number // 1/4" per foot (2.08%)
+  slopeHalf: number // 1/2" per foot (4.17%)
+}> = [
+  { size: '3"', slopeSixteenth: null, slopeEighth: 3288, slopeQuarter: 4640, slopeHalf: 6576 },
+  { size: '4"', slopeSixteenth: null, slopeEighth: 7520, slopeQuarter: 10600, slopeHalf: 15040 },
+  { size: '6"', slopeSixteenth: null, slopeEighth: 21400, slopeQuarter: 30200, slopeHalf: 42800 },
+  { size: '8"', slopeSixteenth: 32600, slopeEighth: 46000, slopeQuarter: 65200, slopeHalf: 92000 },
+  { size: '10"', slopeSixteenth: 58600, slopeEighth: 82800, slopeQuarter: 117200, slopeHalf: 165600 },
+  { size: '12"', slopeSixteenth: 94400, slopeEighth: 133200, slopeQuarter: 188800, slopeHalf: 266400 },
+  { size: '15"', slopeSixteenth: 169600, slopeEighth: 238000, slopeQuarter: 339200, slopeHalf: 476000 },
+]
+
 /** Color coding across 3D view, 2D floorplan, and left-rail System Legend. */
 export const PLUMBING_SYSTEM_COLORS: Readonly<
   Record<PlumbingSystem, { label: string; hex: string; num: number; dash2d: boolean }>
@@ -704,6 +789,7 @@ export const PLUMBING_SYSTEM_COLORS: Readonly<
   'fuel-gas': { label: 'Fuel Gas (IFGC)', hex: '#eab308', num: 0xeab308, dash2d: true },
   condensate: { label: 'Condensate Drain', hex: '#06b6d4', num: 0x06b6d4, dash2d: false },
   'dryer-vent': { label: 'Dryer Vent (4" Rigid)', hex: '#94a3b8', num: 0x94a3b8, dash2d: true },
+  'storm-drain': { label: 'Storm Drain (SD)', hex: '#0284c7', num: 0x0284c7, dash2d: true },
 }
 
 export function round2(n: number): number {

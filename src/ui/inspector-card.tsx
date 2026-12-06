@@ -45,7 +45,8 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
     if (!raw || raw.type !== 'plumbing:pipe-run' || !Array.isArray(raw.path)) return null
     const path = raw.path as ReadonlyArray<Vec3>
     const lengthFt = round2(polylineLengthM(path) * METERS_TO_FEET)
-    const slope = raw.system === 'dwv-drain' ? measureDrainPathSlope(path) : null
+    const slope =
+      raw.system === 'dwv-drain' || raw.system === 'storm-drain' ? measureDrainPathSlope(path) : null
     const material = (raw.material as PipeMaterial) || 'pex-a'
     const pipeSize = (raw.nominalSize as PipeNominalSize) || '1/2"'
     const wsfu = typeof raw.wsfuLoad === 'number' ? raw.wsfuLoad : 0
@@ -73,14 +74,17 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
     const lvlId = resolveNodeLevelId(nodes, raw)
     const walls = extractWallSegments(nodes, lvlId)
     const bones = extractBonesPlumbingContext(nodes, lvlId)
-    const pens = computePipeFramingPenetrations({
-      pipeRunId: raw.id,
-      path,
-      pipeSize,
-      material,
-      walls,
-      bonesContext: bones,
-    })
+    const pens =
+      raw.system === 'storm-drain'
+        ? []
+        : computePipeFramingPenetrations({
+            pipeRunId: raw.id,
+            path,
+            pipeSize,
+            material,
+            walls,
+            bonesContext: bones,
+          })
     return { lengthFt, slope, supplyHydraulics, pens }
   }, [nodes, raw, occupancy])
 
@@ -140,9 +144,15 @@ export default function PlumbingInspectorCard({ node }: { node?: AnyNode }) {
           <Row label="Run Length" value={`${pipeMetrics.lengthFt} ft`} />
           {pipeMetrics.slope && (
             <Row
-              label="Measured DWV Slope"
+              label={raw.system === 'storm-drain' ? 'Measured Storm Slope (SD)' : 'Measured DWV Slope'}
               value={`${pipeMetrics.slope.overallSlopeInPerFt}"/ft`}
               warn={pipeMetrics.slope.hasUphillSegment}
+            />
+          )}
+          {raw.system === 'storm-drain' && typeof raw.stormFlowCfs === 'number' && raw.stormFlowCfs > 0 && (
+            <Row
+              label="Design Storm Runoff"
+              value={`${round2(raw.stormFlowCfs)} CFS (${round2(raw.stormFlowCfs * 448.83)} GPM)`}
             />
           )}
           {pipeMetrics.supplyHydraulics && (

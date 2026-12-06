@@ -12,6 +12,7 @@ import { buildManifoldCad, buildWiredManifoldCutawayCad } from './manifold-inter
 
 export type PlumbingCadCategory =
   | 'Water Heaters & Mechanical Equipment'
+  | 'Civil Storm-Drain Structures'
   | 'PEX & Fuel-Gas Manifolds'
   | 'Residential & Commercial Fixtures'
   | 'DWV Fittings & Cleanouts'
@@ -85,6 +86,36 @@ export const PLUMBING_CAD_CATALOG: readonly PlumbingCadPartEntry[] = [
   eqEntry('hot-water-recirc-pump', 'recirc-pump', 'Hot Water Recirculation Pump', 'IPC 607.2'),
   eqEntry('utility-gas-meter', 'gas-meter', 'Natural Gas Utility Meter & Regulator', 'IFGC 402'),
   eqEntry('mainline-backwater-valve', 'backwater-valve', 'Mainline Sanitary Backwater Valve', 'IPC 714'),
+
+  // Civil Storm-Drain Structures (4)
+  {
+    id: 'storm-catch-basin-24',
+    category: 'Civil Storm-Drain Structures',
+    title: 'Precast Concrete Catch Basin (24"x24") w/ Ductile Iron Grate',
+    codeRef: 'IPC 1106 / CSI 33 49 13',
+    build: () => buildEquipmentCad({ equipmentKind: 'catch-basin' }),
+  },
+  {
+    id: 'storm-drop-inlet-18',
+    category: 'Civil Storm-Drain Structures',
+    title: 'Yard / Curb Drop Inlet (18"x18") w/ Cast-Iron Grate',
+    codeRef: 'IPC 1106 / CSI 33 49 13',
+    build: () => buildEquipmentCad({ equipmentKind: 'drop-inlet' }),
+  },
+  {
+    id: 'storm-drywell-48',
+    category: 'Civil Storm-Drain Structures',
+    title: 'Perforated Concrete Drywell (48" Dia x 6 ft) w/ Gravel Envelope',
+    codeRef: 'IPC 1101 / CSI 33 46 16',
+    build: () => buildEquipmentCad({ equipmentKind: 'drywell' }),
+  },
+  {
+    id: 'storm-infiltration-chamber',
+    category: 'Civil Storm-Drain Structures',
+    title: 'Subsurface Arch Infiltration Chamber (SC-740) w/ Stone Bedding',
+    codeRef: 'IPC 1101 / CSI 33 46 16',
+    build: () => buildEquipmentCad({ equipmentKind: 'infiltration-chamber' }),
+  },
 
   // Category 2: PEX & Fuel-Gas Manifolds (4)
   manEntry('pex-manifold-12-open', 'pex-homerun', 12, true, '12-Port PEX Home-Run Manifold (Open)', 'IPC 604 / 606'),

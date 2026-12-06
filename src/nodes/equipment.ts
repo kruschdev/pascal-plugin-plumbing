@@ -50,6 +50,10 @@ export const EquipmentKindEnum = z.enum([
   'recirc-pump',
   'gas-meter',
   'backwater-valve',
+  'catch-basin',
+  'drop-inlet',
+  'drywell',
+  'infiltration-chamber',
 ])
 
 export const PlumbingEquipmentNode = BaseNode.extend({
@@ -70,6 +74,24 @@ export const PlumbingEquipmentNode = BaseNode.extend({
   furnishingSourceId: z.string().optional(),
   catalogSku: z.string().optional(),
   roughInOnly: z.boolean().default(false),
+  /** Civil storm-drain structure rim/grade elevation (meters). */
+  rimElevationY: z.number().optional(),
+  /** Civil storm-drain structure pipe invert elevation (meters). */
+  invertElevationY: z.number().optional(),
+  /** Civil storm-drain sediment sump depth below outlet invert (meters). */
+  sumpDepthM: z.number().min(0).max(3).optional(),
+  /** Civil storm-drain structure burial depth from rim to bottom (meters). */
+  structureDepthM: z.number().min(0.2).max(10).optional(),
+  /** Tributary drainage catchment area (sq ft) for catch basins / drop inlets. */
+  contributingAreaSqft: z.number().min(0).max(500000).optional(),
+  /** Rational Method runoff coefficient C (0.05..1.0). */
+  runoffCoeff: z.number().min(0.05).max(1).optional(),
+  /** Subsurface storage volume (cu ft) for drywells & infiltration chambers. */
+  storageVolumeCuFt: z.number().min(0).max(50000).optional(),
+  /** Soil percolation / infiltration rate (in/hr) for drywells & infiltration chambers. */
+  infiltrationRateInPerHr: z.number().min(0).max(50).optional(),
+  /** Optional explicit downstream structure ID for manual civil storm-drain network topology. */
+  outletTargetId: z.string().optional(),
 })
 
 export type PlumbingEquipmentNode = z.infer<typeof PlumbingEquipmentNode>
@@ -149,6 +171,44 @@ export function getPlumbingEquipmentPorts(node: PlumbingEquipmentNode): NodePort
         { id: 'dwv-out', position: [outX, y, outZ], direction: [cos, 0, -sin], diameter: 3, system: 'dwv' },
       ]
     }
+    case 'catch-basin': {
+      const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
+      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.76
+      const [inX, inZ] = rotOffset(-0.31, 0)
+      const [outX, outZ] = rotOffset(0.31, 0)
+      return [
+        { id: 'storm-in', position: [inX, invY + 0.03, inZ], direction: [-cos, 0, sin], diameter: 6, system: 'storm' },
+        { id: 'storm-out', position: [outX, invY, outZ], direction: [cos, 0, -sin], diameter: 6, system: 'storm' },
+      ]
+    }
+    case 'drop-inlet': {
+      const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
+      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.66
+      const [outX, outZ] = rotOffset(0.23, 0)
+      return [
+        { id: 'storm-out', position: [outX, invY, outZ], direction: [cos, 0, -sin], diameter: 6, system: 'storm' },
+      ]
+    }
+    case 'drywell': {
+      const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
+      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.76
+      const [inX, inZ] = rotOffset(-0.61, 0)
+      const [ovX, ovZ] = rotOffset(0.61, 0)
+      return [
+        { id: 'storm-in', position: [inX, invY, inZ], direction: [-cos, 0, sin], diameter: 6, system: 'storm' },
+        { id: 'storm-overflow', position: [ovX, invY - 0.05, ovZ], direction: [cos, 0, -sin], diameter: 6, system: 'storm' },
+      ]
+    }
+    case 'infiltration-chamber': {
+      const rimY = typeof node.rimElevationY === 'number' && Number.isFinite(node.rimElevationY) ? node.rimElevationY : y
+      const invY = typeof node.invertElevationY === 'number' && Number.isFinite(node.invertElevationY) ? node.invertElevationY : rimY - 0.68
+      const [inX, inZ] = rotOffset(0, -1.07)
+      const [ovX, ovZ] = rotOffset(0, 1.07)
+      return [
+        { id: 'storm-in', position: [inX, invY, inZ], direction: [-sin, 0, -cos], diameter: 8, system: 'storm' },
+        { id: 'storm-overflow', position: [ovX, invY - 0.05, ovZ], direction: [sin, 0, cos], diameter: 8, system: 'storm' },
+      ]
+    }
     default: {
       const [cx, cz] = rotOffset(0.1, 0)
       const [hx, hz] = rotOffset(-0.1, 0)
@@ -171,14 +231,25 @@ export function buildPlumbingEquipmentGeometry(
 ): Group {
   const group = new Group()
   group.name = `plumbing-equipment-${node.id}`
-  group.add(
-    buildEquipmentCad({
-      equipmentKind: node.equipmentKind as EquipmentKind,
-      capacityGal: node.capacityGal,
-      hasDrainPan: node.hasDrainPan,
-      roughInOnly: Boolean(node.roughInOnly),
-    }),
-  )
+  const cad = buildEquipmentCad({
+    equipmentKind: node.equipmentKind as EquipmentKind,
+    capacityGal: node.capacityGal,
+    hasDrainPan: node.hasDrainPan,
+    roughInOnly: Boolean(node.roughInOnly),
+    structureDepthM: node.structureDepthM,
+  })
+  if (
+    typeof node.rimElevationY === 'number' &&
+    Number.isFinite(node.rimElevationY) &&
+    Number.isFinite(node.position[1]) &&
+    (node.equipmentKind === 'catch-basin' ||
+      node.equipmentKind === 'drop-inlet' ||
+      node.equipmentKind === 'drywell' ||
+      node.equipmentKind === 'infiltration-chamber')
+  ) {
+    cad.position.y = node.rimElevationY - node.position[1]
+  }
+  group.add(cad)
   return group
 }
 
@@ -189,6 +260,9 @@ const RECT_EQUIPMENT_FOOTPRINTS: Readonly<Partial<Record<EquipmentKind, readonly
   'main-shutoff-prv': [0.22, 0.14],
   'recirc-pump': [0.22, 0.14],
   'backwater-valve': [0.34, 0.16],
+  'catch-basin': [0.61, 0.61],
+  'drop-inlet': [0.46, 0.46],
+  'infiltration-chamber': [1.3, 2.13],
 }
 
 export function buildPlumbingEquipmentFloorplan(
@@ -209,11 +283,16 @@ export function buildPlumbingEquipmentFloorplan(
   const baseStroke =
     node.equipmentKind === 'gas-meter'
       ? '#eab308'
-      : node.equipmentKind === 'sump-pump' ||
-          node.equipmentKind === 'sewage-ejector' ||
-          node.equipmentKind === 'backwater-valve'
-        ? '#64748b'
-        : '#2563eb'
+      : node.equipmentKind === 'catch-basin' ||
+          node.equipmentKind === 'drop-inlet' ||
+          node.equipmentKind === 'drywell' ||
+          node.equipmentKind === 'infiltration-chamber'
+        ? '#0284c7'
+        : node.equipmentKind === 'sump-pump' ||
+            node.equipmentKind === 'sewage-ejector' ||
+            node.equipmentKind === 'backwater-valve'
+          ? '#64748b'
+          : '#2563eb'
   const stroke = selected && view?.palette ? view.palette.selectedStroke : baseStroke
 
   if (node.roughInOnly) {
@@ -250,11 +329,13 @@ export function buildPlumbingEquipmentFloorplan(
     )
   } else {
     const r =
-      node.equipmentKind.startsWith('water-heater-tank') || node.equipmentKind === 'water-heater-hpwh'
-        ? 0.3
-        : node.equipmentKind === 'expansion-tank'
-          ? 0.14
-          : 0.25
+      node.equipmentKind === 'drywell'
+        ? 0.61
+        : node.equipmentKind.startsWith('water-heater-tank') || node.equipmentKind === 'water-heater-hpwh'
+          ? 0.3
+          : node.equipmentKind === 'expansion-tank'
+            ? 0.14
+            : 0.25
     const [lx1, ly1] = toWorld(-r * 0.65, 0)
     const [lx2, ly2] = toWorld(r * 0.65, 0)
     const [lz1, lz1y] = toWorld(0, -r * 0.65)
@@ -315,7 +396,15 @@ export const plumbingEquipmentRenderDefinition: NodeDefinition<typeof PlumbingEq
     snappable: {},
   },
   geometry: buildPlumbingEquipmentGeometry,
-  geometryKey: (n) => JSON.stringify([n.equipmentKind, n.capacityGal, n.hasDrainPan, Boolean(n.roughInOnly)]),
+  geometryKey: (n) =>
+    JSON.stringify([
+      n.equipmentKind,
+      n.capacityGal,
+      n.hasDrainPan,
+      Boolean(n.roughInOnly),
+      n.structureDepthM ?? null,
+      typeof n.rimElevationY === 'number' && Number.isFinite(n.rimElevationY) ? n.rimElevationY - n.position[1] : 0,
+    ]),
   ports: getPlumbingEquipmentPorts,
   floorplan: buildPlumbingEquipmentFloorplan,
   presentation: {

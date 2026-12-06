@@ -35,11 +35,21 @@ import {
   checkTrapArmDistance,
   computeFuelGasDevelopedLengths,
   getMinRequiredDrainSlopeInPerFt,
+  getMinRequiredStormSlopeInPerFt,
   sizeBuildingDrain,
   sizeDrainBranch,
   sizeFuelGasPipe,
   wsfuToGpm,
 } from './sizing'
+import {
+  type StormPipeMaterial,
+  type StormPipeNominalSize,
+  calculateManningGravityFlow,
+  calculateRationalRunoff,
+  evaluateStormStorageBalance,
+  extractSceneSiteGradeSampler,
+  extractSceneStormStructures,
+} from './storm-drain'
 import {
   type CodeEdition,
   FIXTURE_SPECS,
@@ -53,6 +63,8 @@ import {
   type PlumbingSystem,
   comparePipeSizes,
   getPipeOuterDiameterM,
+  isStormEquipmentKind,
+  isStormPipeMaterial,
   round2,
 } from './tables'
 
@@ -305,6 +317,10 @@ export function auditScenePlumbing(
   const dryerVentRule = getIpcRuleById('irc-m1502-4-dryer-vent')
   const dryerVentMaterialRule = getIpcRuleById('irc-m1502-4-1-dryer-vent-material')
   const fuelGasMaxLenRule = getIpcRuleById('ifgc-402-4-fuel-gas-max-len')
+  const stormSlopeSmallRule = getIpcRuleById('ipc-1106-3-storm-drain-slope-small')
+  const stormSlopeLargeRule = getIpcRuleById('ipc-1106-3-storm-drain-slope-large')
+  const stormMaterialRule = getIpcRuleById('ipc-1102-4-storm-drain-material')
+  const siteGradeSampler = extractSceneSiteGradeSampler(nodes, 0)
 
   const gasDevelopedByRunId = computeFuelGasDevelopedLengths(
     pipeRuns
@@ -397,7 +413,7 @@ export function auditScenePlumbing(
     const levelWallMap = getWallMapForLevel(runLevelId)
     const levelWalls = getWallsForLevel(runLevelId)
     const bonesCtx = getBonesForLevel(runLevelId)
-    if (typeof run.wallId === 'string' && levelWallMap.has(run.wallId)) {
+    if (system !== 'storm-drain' && typeof run.wallId === 'string' && levelWallMap.has(run.wallId)) {
       const wall = levelWallMap.get(run.wallId)!
       const wallRule = bonesCtx.wallRules.get(wall.id)
       const effectiveWallThicknessM = resolveEffectiveWallThicknessM(wall.thicknessM, bonesCtx, wallRule)
@@ -433,7 +449,7 @@ export function auditScenePlumbing(
     }
 
     // Horizontal stud-bore compliance check (IRC R602.6: <= 40% load-bearing / <= 60% non-load-bearing stud depth)
-    if (path.length >= 2 && levelWalls.length > 0) {
+    if (system !== 'storm-drain' && path.length >= 2 && levelWalls.length > 0) {
       const penetrations = computePipeFramingPenetrations({
         pipeRunId: run.id,
         path,
@@ -464,6 +480,23 @@ export function auditScenePlumbing(
     if (system === 'dwv-drain') {
       lvlState.hasAnyDwvDrain = true
       if (lvlState.sampleDrainIds.length < 1) lvlState.sampleDrainIds.push(run.id)
+
+      // IPC 1101.3: Sanitary DWV drain must never connect to storm-drain structures
+      const dwvSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
+      const dwvDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
+      if (
+        (dwvSrc?.type === 'plumbing:equipment' && isStormEquipmentKind(dwvSrc.equipmentKind)) ||
+        (dwvDst?.type === 'plumbing:equipment' && isStormEquipmentKind(dwvDst.equipmentKind))
+      ) {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 1101.3',
+          title: 'Sanitary DWV drain cross-connected to civil storm-drain structure',
+          detail: `${run.name ?? run.id} connects sanitary waste to a storm-drain structure, which is strictly prohibited.`,
+          suggestedFix: 'Separate sanitary DWV piping from storm catch basins, drop inlets, drywells, and infiltration chambers.',
+          nodeIds: [run.id],
+        })
+      }
 
       // IPC Table 710.1(1) / 710.1(2) DFU & water-closet drain sizing check
       const slopeInfo = path.length >= 2 ? measureDrainPathSlope(path) : null
@@ -635,6 +668,23 @@ export function auditScenePlumbing(
     }
 
     // Vent flood-level rim check (IPC 905.5 — single-source declarative rule)
+    if (system === 'dwv-vent') {
+      const ventSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
+      const ventDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
+      if (
+        (ventSrc?.type === 'plumbing:equipment' && isStormEquipmentKind(ventSrc.equipmentKind)) ||
+        (ventDst?.type === 'plumbing:equipment' && isStormEquipmentKind(ventDst.equipmentKind))
+      ) {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 1101.3',
+          title: 'Sanitary DWV vent cross-connected to civil storm-drain structure',
+          detail: `${run.name ?? run.id} connects sanitary vent piping to a civil storm-drain structure, which is prohibited.`,
+          suggestedFix: 'Terminate sanitary vent piping outdoors through the roof; never tie into storm basins or drywells.',
+          nodeIds: [run.id],
+        })
+      }
+    }
     if (system === 'dwv-vent' && !run.isMainVentStack && typeof run.sourceNodeId === 'string') {
       const src = nodes[run.sourceNodeId]
       if (src && src.type === 'plumbing:fixture' && path.length >= 2) {
@@ -851,6 +901,233 @@ export function auditScenePlumbing(
           detail: `${run.name ?? run.id} uses ${material} instead of 4" smooth rigid aluminum/galvanized metal.`,
           suggestedFix: dryerVentMaterialRule.suggestedFix,
           nodeIds: [run.id],
+        })
+      }
+    }
+
+    // Civil Storm-Drain (`SD`) Gravity Routing Checks (IPC Chapter 11 / Civil Manning)
+    if (system === 'storm-drain') {
+      const sdSrc = typeof run.sourceNodeId === 'string' ? nodes[run.sourceNodeId] : undefined
+      const sdDst = typeof run.targetNodeId === 'string' ? nodes[run.targetNodeId] : undefined
+      const isSanitaryCross = (n: SceneNodeLike | undefined): boolean =>
+        Boolean(
+          n &&
+            ((n.type === 'plumbing:fixture' && n.fixtureKind !== 'floor-drain') ||
+              n.type === 'plumbing:manifold' ||
+              (n.type === 'plumbing:equipment' &&
+                !isStormEquipmentKind(n.equipmentKind) &&
+                n.equipmentKind !== 'sump-pump')),
+        )
+      if (isSanitaryCross(sdSrc) || isSanitaryCross(sdDst)) {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 1101.3',
+          title: 'Storm drain cross-connected to sanitary plumbing system',
+          detail: `${run.name ?? run.id} links stormwater drainage to a sanitary fixture or sewage ejector.`,
+          suggestedFix: 'Route storm-drain piping exclusively between catch basins, drop inlets, drywells, infiltration chambers, or storm outfalls.',
+          nodeIds: [run.id],
+        })
+      }
+
+      if (nominalIn < 4) {
+        push({
+          severity: 'error',
+          codeRef: 'IPC 1106.3',
+          title: `Underground storm drain (${size}) below 4" minimum diameter`,
+          detail: `${run.name ?? run.id} is sized ${size}, below the 4" minimum underground civil storm pipe diameter.`,
+          suggestedFix: 'Upsize underground storm-drain pipe to at least 4" (6"–12" typical for civil site basins).',
+          nodeIds: [run.id],
+        })
+      }
+
+      const sdMatEval = evaluatePlacementCandidate(
+        [stormMaterialRule],
+        {
+          id: run.id,
+          kind: 'plumbing:pipe-run',
+          system: 'storm-drain',
+          pos: runAnchorPos,
+          material,
+        },
+        'audit',
+      )
+      if (!sdMatEval.legal) {
+        push({
+          severity: stormMaterialRule.severity,
+          codeRef: stormMaterialRule.codeRef,
+          title: stormMaterialRule.title,
+          detail: `${run.name ?? run.id} uses unapproved underground storm-drain material (${material}).`,
+          suggestedFix: stormMaterialRule.suggestedFix,
+          nodeIds: [run.id],
+        })
+      }
+
+      const slopeInfo = path.length >= 2 ? measureDrainPathSlope(path) : null
+      const minStormSlopeInPerFt = getMinRequiredStormSlopeInPerFt(size)
+      const isLargeStorm = nominalIn >= 8
+      const slopeRule = isLargeStorm ? stormSlopeLargeRule : stormSlopeSmallRule
+      if (slopeInfo) {
+        if (slopeInfo.hasUphillSegment) {
+          push({
+            severity: slopeRule.severity,
+            codeRef: slopeRule.codeRef,
+            title: 'Storm drain routes uphill (gravity flow violated)',
+            detail: `${run.name ?? run.id} contains an upward-sloping storm drainage segment.`,
+            suggestedFix: `Re-slope storm drain continuously downhill at >= ${round2((minStormSlopeInPerFt / 12) * 100)}% (${minStormSlopeInPerFt}"/ft).`,
+            nodeIds: [run.id],
+          })
+        } else if (slopeInfo.horizontalSegments > 0 && slopeInfo.minSegmentSlopeInPerFt + 0.005 < minStormSlopeInPerFt) {
+          push({
+            severity: slopeRule.severity,
+            codeRef: slopeRule.codeRef,
+            title: `Storm drain (${size}) slope below ${round2((minStormSlopeInPerFt / 12) * 100)}% minimum`,
+            detail: `${run.name ?? run.id} measures ${slopeInfo.minSegmentSlopeInPerFt}"/ft (requires >= ${minStormSlopeInPerFt}"/ft).`,
+            suggestedFix: slopeRule.suggestedFix,
+            nodeIds: [run.id],
+          })
+        }
+      }
+
+      // Manning hydraulic capacity check when storm flow / contributing catchment area is recorded
+      const stormAreaSqft =
+        typeof run.contributingAreaSqft === 'number' && Number.isFinite(run.contributingAreaSqft) && run.contributingAreaSqft > 0
+          ? run.contributingAreaSqft
+          : 0
+      const stormFlowCfs =
+        typeof run.stormFlowCfs === 'number' && Number.isFinite(run.stormFlowCfs) && run.stormFlowCfs > 0
+          ? run.stormFlowCfs
+          : stormAreaSqft > 0
+            ? calculateRationalRunoff({ drainageAreaSqft: stormAreaSqft }).flowCfs
+            : 0
+      if (stormFlowCfs > 0 && nominalIn >= 4 && isStormPipeMaterial(material)) {
+        const measuredSlopeInPerFt =
+          slopeInfo && slopeInfo.horizontalSegments > 0 && !slopeInfo.hasUphillSegment
+            ? slopeInfo.minSegmentSlopeInPerFt
+            : slopeInfo && slopeInfo.overallSlopeInPerFt > 0
+              ? slopeInfo.overallSlopeInPerFt
+              : typeof run.slopeInPerFt === 'number' && run.slopeInPerFt > 0
+                ? run.slopeInPerFt
+                : minStormSlopeInPerFt
+        const effSlopePct = Math.max(0.05, (measuredSlopeInPerFt / 12) * 100)
+        const manning = calculateManningGravityFlow({
+          nominalSize: size as StormPipeNominalSize,
+          slopePct: effSlopePct,
+          material: material as StormPipeMaterial,
+        })
+        if (stormFlowCfs > manning.fullCapacityCfs * 1.01) {
+          push({
+            severity: 'error',
+            codeRef: 'IPC 1106.3 / Civil Manning',
+            title: `Storm drain (${size}) undersized for ${round2(stormFlowCfs)} CFS runoff`,
+            detail: `${run.name ?? run.id} (${size} ${material} at ${manning.slopePct}%) has full gravity capacity ${manning.fullCapacityCfs} CFS < design ${round2(stormFlowCfs)} CFS.`,
+            suggestedFix: 'Upsize storm-drain pipe diameter or increase gravity slope to satisfy Manning capacity.',
+            nodeIds: [run.id],
+          })
+        }
+      }
+
+      if (lengthFt > IPC_RULE_THRESHOLDS.cleanoutMaxIntervalFt && run.hasCleanout !== true) {
+        push({
+          severity: 'warning',
+          codeRef: 'IPC 708.1 / 1101',
+          title: `Storm drain > ${IPC_RULE_THRESHOLDS.cleanoutMaxIntervalFt} ft without intermediate catch basin / cleanout`,
+          detail: `${run.name ?? run.id} spans ${round2(lengthFt)} ft without a cleanout or junction basin.`,
+          suggestedFix: 'Add an intermediate catch basin or accessible storm cleanout at <= 100 ft intervals.',
+          nodeIds: [run.id],
+        })
+      }
+
+      // Burial cover check against scene site grade when concrete blanket protection is not enabled
+      if (siteGradeSampler.hasSiteGradeNode && run.hasConcreteBlanket !== true && path.length >= 2) {
+        const odM = getPipeOuterDiameterM(size, material)
+        const minCoverReqM = 0.6096 // 24" residential civil cover minimum
+        let minObservedCover = Infinity
+        for (const pt of path) {
+          const gradeY = siteGradeSampler.sampleGradeY(pt[0], pt[2])
+          const cover = gradeY - (pt[1] + odM)
+          if (cover < minObservedCover) minObservedCover = cover
+        }
+        if (Number.isFinite(minObservedCover) && minObservedCover < minCoverReqM - 0.01) {
+          push({
+            severity: 'warning',
+            codeRef: 'Civil SD / Min Cover',
+            title: `Storm drain burial cover (${round2(minObservedCover)} m) below 0.61 m (24") minimum`,
+            detail: `${run.name ?? run.id} crown sits ${round2(minObservedCover)} m below finished site grade.`,
+            suggestedFix: 'Lower pipe invert elevation or enable concrete blanket / CLSM encasement (hasConcreteBlanket: true).',
+            nodeIds: [run.id],
+          })
+        }
+      }
+    }
+  }
+
+  // Civil Storm-Drain Network Connectivity & Subsurface Storage Balance Checks
+  const stormStructures = extractSceneStormStructures(nodes, null)
+  if (stormStructures.length > 0) {
+    const stormRuns = pipeRuns.filter((r) => r.system === 'storm-drain')
+    for (const st of stormStructures) {
+      if (st.kind !== 'catch-basin' && st.kind !== 'drop-inlet') continue
+      const hasOutgoing = stormRuns.some((r) => {
+        if (r.sourceNodeId === st.id) return true
+        const p = Array.isArray(r.path) ? (r.path as ReadonlyArray<readonly [number, number, number]>) : []
+        if (p.length < 2) return false
+        const start = p[0]!
+        return Math.hypot(start[0] - st.position[0], start[2] - st.position[2]) <= 0.75
+      })
+      if (!hasOutgoing) {
+        push({
+          severity: 'warning',
+          codeRef: 'Civil SD / Connectivity',
+          title: `Storm inlet (${st.kind}) has no outgoing gravity storm-drain run`,
+          detail: `${st.name ?? st.id} is not connected to a downstream catch basin, drywell, infiltration chamber, or outfall.`,
+          suggestedFix: 'Run plumbing_route_storm_drain or connect a gravity storm-drain pipe run from this inlet.',
+          nodeIds: [st.id],
+        })
+      }
+    }
+
+    const hasDisposalSink = stormStructures.some(
+      (s) => s.kind === 'drywell' || s.kind === 'infiltration-chamber',
+    )
+    if (hasDisposalSink) {
+      // Exclude inlets whose routed storm-drain chain discharges to an exterior outfall (no storage target)
+      const outgoingTargetById = new Map<string, string | null>()
+      for (const r of stormRuns) {
+        if (typeof r.sourceNodeId === 'string' && r.sourceNodeId.length > 0) {
+          outgoingTargetById.set(
+            r.sourceNodeId,
+            typeof r.targetNodeId === 'string' && r.targetNodeId.length > 0 ? r.targetNodeId : null,
+          )
+        }
+      }
+      const structById = new Map(stormStructures.map((s) => [s.id, s]))
+      const dischargesToOutfall = (id: string): boolean => {
+        let cur: string | null | undefined = id
+        const seen = new Set<string>()
+        while (cur && !seen.has(cur)) {
+          seen.add(cur)
+          if (!outgoingTargetById.has(cur)) return false
+          const next = outgoingTargetById.get(cur)
+          if (!next || !structById.has(next)) return true
+          const nextStruct = structById.get(next)!
+          if (nextStruct.kind === 'drywell' || nextStruct.kind === 'infiltration-chamber') return false
+          cur = next
+        }
+        return false
+      }
+      const retainedStructures = stormStructures.filter((s) => !dischargesToOutfall(s.id))
+      const storage = evaluateStormStorageBalance({ structures: retainedStructures })
+      if (!storage.sufficient) {
+        const sinkIds = retainedStructures
+          .filter((s) => s.kind === 'drywell' || s.kind === 'infiltration-chamber')
+          .map((s) => s.id)
+        push({
+          severity: 'warning',
+          codeRef: 'Civil SD / Detention',
+          title: `Subsurface storm storage deficit (${storage.overflowCuFt} cu ft overflow)`,
+          detail: `Connected catchment runoff (${storage.totalRunoffVolumeCuFt} cu ft) exceeds combined drywell/infiltration capacity (${storage.effectiveCapacityCuFt} cu ft).`,
+          suggestedFix: 'Add drywell or infiltration chamber storage volume, or route overflow to a municipal storm outfall.',
+          nodeIds: sinkIds,
         })
       }
     }

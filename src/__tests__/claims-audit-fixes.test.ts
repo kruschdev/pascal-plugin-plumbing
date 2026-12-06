@@ -634,8 +634,8 @@ describe('Claims-vs-Reality Audit Fix Regression Suite (PLB-01..PLB-07)', () => 
     expect(comboPlan.fixtures[0]!.fixtureKind).toBe('tub-shower-combo')
   })
 
-  test('PLB-06: all 47 CAD models have 0 unintended air gaps (1 connected component) & water heaters sit at y = 0 without drain pan', () => {
-    expect(PLUMBING_CAD_CATALOG.length).toBe(47)
+  test('PLB-06: all 51 CAD models have 0 unintended air gaps (1 connected component) & water heaters sit at y = 0 without drain pan', () => {
+    expect(PLUMBING_CAD_CATALOG.length).toBe(51)
     for (const part of PLUMBING_CAD_CATALOG) {
       const comps = countDisconnectedComponents(part.build())
       expect(comps, `${part.id} should have 1 connected component`).toBe(1)

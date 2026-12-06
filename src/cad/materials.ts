@@ -28,6 +28,11 @@ export type PlumbingMaterialPool = {
   woodStud: MeshStandardMaterial
   drywallWhite: MeshStandardMaterial
   aluminumRigid: MeshStandardMaterial
+  precastConcrete: MeshStandardMaterial
+  hdpeCorrugated: MeshStandardMaterial
+  pvcGreenSdr35: MeshStandardMaterial
+  stormGrateIron: MeshStandardMaterial
+  gravelBed: MeshStandardMaterial
   dispose: () => void
 }
 
@@ -53,6 +58,11 @@ const MATERIAL_SPECS = {
   woodStud: { color: 0xd4a373, roughness: 0.78, metalness: 0.02 },
   drywallWhite: { color: 0xe5e7eb, roughness: 0.88, metalness: 0.0 },
   aluminumRigid: { color: 0xcbd5e1, roughness: 0.32, metalness: 0.82 },
+  precastConcrete: { color: 0x9ca3af, roughness: 0.88, metalness: 0.04 },
+  hdpeCorrugated: { color: 0x0f172a, roughness: 0.56, metalness: 0.08 },
+  pvcGreenSdr35: { color: 0x15803d, roughness: 0.42, metalness: 0.05 },
+  stormGrateIron: { color: 0x3f3f46, roughness: 0.65, metalness: 0.68 },
+  gravelBed: { color: 0x78716c, roughness: 0.94, metalness: 0.02 },
 } as const
 
 type MaterialKey = keyof typeof MATERIAL_SPECS
@@ -114,6 +124,16 @@ export function pipeRunMaterialForSystem(
       return pool.condensateCyan
     case 'dryer-vent':
       return pool.aluminumRigid
+    case 'storm-drain':
+      return material === 'pvc-sdr35'
+        ? pool.pvcGreenSdr35
+        : material === 'rcp-concrete'
+          ? pool.precastConcrete
+          : material === 'hdpe-storm'
+            ? pool.hdpeCorrugated
+            : material === 'cast-iron'
+              ? pool.castIron
+              : pool.pvcWhite
   }
 }
 

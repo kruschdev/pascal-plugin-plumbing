@@ -419,8 +419,8 @@ describe('Phase 1 Gemini 4 Carbon Audit Regression Suite (BUG-01..19, OPT-01..05
   })
 
   test('OPT-01, OPT-02, CON-01..08: WeakMap caches, 47 CAD models, defaults electricalDemand, rotated 2D/ports, gas-csst port, BOM breakdown & angle stops, trunk-and-branch spine, and inferred trap-arm audit', () => {
-    // CON-01: 47 registered CAD parts
-    expect(PLUMBING_CAD_CATALOG.length).toBe(47)
+    // CON-01: 51 registered CAD parts (47 interior + 4 civil storm-drain)
+    expect(PLUMBING_CAD_CATALOG.length).toBe(51)
     expect(PLUMBING_CAD_CATALOG.some((p) => p.id === 'fixture-bidet')).toBe(true)
     expect(PLUMBING_CAD_CATALOG.some((p) => p.id === 'fitting-pipe-hanger-clevis')).toBe(true)
 

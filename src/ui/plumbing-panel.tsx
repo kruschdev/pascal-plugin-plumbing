@@ -50,6 +50,10 @@ const QUICK_EQUIPMENT: ReadonlyArray<{ kind: EquipmentKind; label: string }> = [
   { kind: 'recirc-pump', label: 'Hot Water Recirculation Pump' },
   { kind: 'gas-meter', label: 'Natural Gas Utility Meter' },
   { kind: 'backwater-valve', label: 'Mainline Backwater Valve' },
+  { kind: 'catch-basin', label: 'Civil Catch Basin (24"x24" SD)' },
+  { kind: 'drop-inlet', label: 'Civil Yard Drop Inlet (18"x18" SD)' },
+  { kind: 'drywell', label: 'Civil Concrete Drywell (48" SD)' },
+  { kind: 'infiltration-chamber', label: 'Civil Infiltration Chamber (SC-740 SD)' },
 ]
 
 const QUICK_MANIFOLDS: ReadonlyArray<{ kind: ManifoldKind; label: string }> = [
@@ -222,6 +226,7 @@ export default function PlumbingHostPanel() {
       'fuel-gas': { total: 0, hidden: 0 },
       condensate: { total: 0, hidden: 0 },
       'dryer-vent': { total: 0, hidden: 0 },
+      'storm-drain': { total: 0, hidden: 0 },
     }
     for (const n of Object.values(record)) {
       if (n.type !== 'plumbing:pipe-run' || !belongsToLevel(record, n, levelId)) continue

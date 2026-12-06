@@ -37,6 +37,15 @@ import {
 } from './ipc/routing'
 import { buildPlumbingSchedule, formatPlumbingScheduleCsv } from './ipc/schedule'
 import {
+  type StormPipeMaterial,
+  type StormPipeNominalSize,
+  STORM_STRUCTURE_DEFAULT_SPECS,
+  extractSceneBuildingFootprints,
+  extractSceneSiteGradeSampler,
+  planStormDrainNetwork,
+  routeStormDrainRun,
+} from './ipc/storm-drain'
+import {
   type CodeEdition,
   type EquipmentKind,
   FIXTURE_SPECS,
@@ -50,6 +59,8 @@ import {
   type SupplyTopology,
   getFixtureDfu,
   getFixtureWsfu,
+  isStormEquipmentKind,
+  isStormPipeMaterial,
 } from './ipc/tables'
 
 function asRecord(nodes: SceneNodes): Readonly<Record<string, SceneNodeLike>> {
@@ -109,7 +120,7 @@ function collectAllScenePenetrations(nodes: Readonly<Record<string, SceneNodeLik
   const wallsByLevel = new Map<string, ReturnType<typeof extractWallSegments>>()
   const bonesByLevel = new Map<string, ReturnType<typeof extractBonesPlumbingContext>>()
   for (const n of Object.values(nodes)) {
-    if (n.type !== 'plumbing:pipe-run' || !Array.isArray(n.path)) continue
+    if (n.type !== 'plumbing:pipe-run' || !Array.isArray(n.path) || n.system === 'storm-drain') continue
     const lvlId = resolveNodeLevelId(nodes, n)
     const cacheKey = lvlId ?? '__root__'
     let walls = wallsByLevel.get(cacheKey)
@@ -155,6 +166,15 @@ export const plumbingAgentOperations = {
       gasBtuh?: number
       watts?: number
       roomVolumeCuFt?: number
+      rimElevationY?: number
+      invertElevationY?: number
+      sumpDepthM?: number
+      structureDepthM?: number
+      contributingAreaSqft?: number
+      runoffCoeff?: number
+      storageVolumeCuFt?: number
+      infiltrationRateInPerHr?: number
+      outletTargetId?: string
     },
     ctx: AgentContext,
   ): {
@@ -172,6 +192,8 @@ export const plumbingAgentOperations = {
     const kind = input.equipmentKind ?? 'water-heater-tank-electric'
     const id = deterministicId('plumbeq', nodes)
     const electricalDemand = getEquipmentElectricalDemand(kind, input.watts)
+    const isStorm = isStormEquipmentKind(kind)
+    const stormSpec = isStorm ? STORM_STRUCTURE_DEFAULT_SPECS[kind] : null
     const defaultCapGal =
       kind === 'water-heater-tank-electric' || kind === 'water-heater-tank-gas' || kind === 'water-heater-hpwh'
         ? 50
@@ -185,18 +207,22 @@ export const plumbingAgentOperations = {
           ? 199000
           : 0
     const isWaterHeater = kind.startsWith('water-heater-')
+    const rimY =
+      typeof input.rimElevationY === 'number' && Number.isFinite(input.rimElevationY)
+        ? input.rimElevationY
+        : input.position[1]
     const node = {
       object: 'node',
       id,
       type: 'plumbing:equipment',
-      name: input.name ?? kind,
+      name: input.name ?? (stormSpec ? stormSpec.label : kind),
       parentId: levelId,
       visible: true,
       metadata: {},
       position: input.position,
       rotation: input.rotation ?? 0,
       equipmentKind: kind,
-      roomName: input.roomName ?? 'Utility',
+      roomName: input.roomName ?? (isStorm ? 'Site / Civil' : 'Utility'),
       capacityGal: input.capacityGal ?? defaultCapGal,
       gasBtuh: input.gasBtuh ?? defaultGasBtuh,
       watts: input.watts ?? (electricalDemand?.loadVa ?? 0),
@@ -205,6 +231,35 @@ export const plumbingAgentOperations = {
       hasTpDischarge: isWaterHeater,
       hasExpansionTank: isWaterHeater,
       electricalDemand,
+      ...(isStorm && stormSpec
+        ? {
+            rimElevationY: rimY,
+            ...(typeof input.invertElevationY === 'number' && Number.isFinite(input.invertElevationY)
+              ? { invertElevationY: input.invertElevationY }
+              : {}),
+            sumpDepthM: input.sumpDepthM ?? stormSpec.defaultSumpDepthM,
+            structureDepthM: input.structureDepthM ?? stormSpec.defaultStructureDepthM,
+            ...(typeof input.contributingAreaSqft === 'number'
+              ? { contributingAreaSqft: input.contributingAreaSqft }
+              : stormSpec.isInlet
+                ? { contributingAreaSqft: 1200 }
+                : {}),
+            ...(typeof input.runoffCoeff === 'number' ? { runoffCoeff: input.runoffCoeff } : {}),
+            ...(typeof input.storageVolumeCuFt === 'number'
+              ? { storageVolumeCuFt: input.storageVolumeCuFt }
+              : stormSpec.defaultStorageVolumeCuFt > 0
+                ? { storageVolumeCuFt: stormSpec.defaultStorageVolumeCuFt }
+                : {}),
+            ...(typeof input.infiltrationRateInPerHr === 'number'
+              ? { infiltrationRateInPerHr: input.infiltrationRateInPerHr }
+              : stormSpec.isTerminalSink
+                ? { infiltrationRateInPerHr: 1.0 }
+                : {}),
+            ...(typeof input.outletTargetId === 'string' && input.outletTargetId.length > 0
+              ? { outletTargetId: input.outletTargetId }
+              : {}),
+          }
+        : {}),
     } as unknown as AnyNode
 
     return {
@@ -444,30 +499,34 @@ export const plumbingAgentOperations = {
     if (!levelId) refuse('level_not_found', 'No level found in scene to route pipe.')
     const record = asRecord(nodes)
     const system = input.system ?? 'cold-water'
-    const material: PipeMaterial =
+    let material: PipeMaterial =
       input.material ??
-      (system.startsWith('dwv')
-        ? 'pvc-dwv'
-        : system === 'fuel-gas'
-          ? 'black-iron'
-          : system === 'dryer-vent'
-            ? 'rigid-aluminum'
-            : system === 'condensate'
-              ? 'pvc-dwv'
-              : 'pex-a')
-    const nominalSize: PipeNominalSize =
-      input.nominalSize ??
-      (system === 'dwv-drain'
-        ? '3"'
-        : system === 'dwv-vent'
-          ? '2"'
-          : system === 'dryer-vent'
-            ? '4"'
-            : system === 'fuel-gas'
-              ? '3/4"'
+      (system === 'storm-drain'
+        ? 'hdpe-storm'
+        : system.startsWith('dwv')
+          ? 'pvc-dwv'
+          : system === 'fuel-gas'
+            ? 'black-iron'
+            : system === 'dryer-vent'
+              ? 'rigid-aluminum'
               : system === 'condensate'
+                ? 'pvc-dwv'
+                : 'pex-a')
+    let nominalSize: PipeNominalSize =
+      input.nominalSize ??
+      (system === 'storm-drain'
+        ? '6"'
+        : system === 'dwv-drain'
+          ? '3"'
+          : system === 'dwv-vent'
+            ? '2"'
+            : system === 'dryer-vent'
+              ? '4"'
+              : system === 'fuel-gas'
                 ? '3/4"'
-                : '1/2"')
+                : system === 'condensate'
+                  ? '3/4"'
+                  : '1/2"')
     const obstacles = extractPlumbingObstacles(record, levelId)
     const levelH = resolveLevelHeightM(record, levelId)
 
@@ -476,8 +535,32 @@ export const plumbingAgentOperations = {
     let lengthFt = 0
     let detoured = false
     let clashes: ReturnType<typeof extractPlumbingObstacles> = []
+    let hasConcreteBlanket: boolean | undefined
 
-    if (system === 'dwv-drain') {
+    if (system === 'storm-drain') {
+      const footprints = extractSceneBuildingFootprints(record, levelId)
+      const gradeInfo = extractSceneSiteGradeSampler(record, 0)
+      const sdSize = (
+        ['4"', '6"', '8"', '10"', '12"', '15"', '18"', '24"'].includes(nominalSize) ? nominalSize : '6"'
+      ) as StormPipeNominalSize
+      const sdMat = (isStormPipeMaterial(material) ? material : 'hdpe-storm') as StormPipeMaterial
+      nominalSize = sdSize
+      material = sdMat
+      const r = routeStormDrainRun({
+        from: input.from,
+        to: input.to,
+        nominalSize: sdSize,
+        material: sdMat,
+        buildingFootprints: footprints,
+        gradeElevationAt: gradeInfo.hasSiteGradeNode ? gradeInfo.sampleGradeY : undefined,
+        defaultGradeY: gradeInfo.baseGradeY,
+      })
+      path = [...r.path]
+      slopeInPerFt = r.slopeInPerFt
+      lengthFt = r.lengthFt
+      detoured = r.detoured
+      hasConcreteBlanket = r.needsConcreteBlanket
+    } else if (system === 'dwv-drain') {
       const r = routeDwvDrainRun({
         from: input.from,
         to: input.to,
@@ -525,14 +608,17 @@ export const plumbingAgentOperations = {
     const id = deterministicId('plumbpipe', nodes)
     const walls = extractWallSegments(record, levelId)
     const bones = extractBonesPlumbingContext(record, levelId)
-    const penetrations = computePipeFramingPenetrations({
-      pipeRunId: id,
-      path,
-      pipeSize: nominalSize,
-      material,
-      walls,
-      bonesContext: bones,
-    })
+    const penetrations =
+      system === 'storm-drain'
+        ? []
+        : computePipeFramingPenetrations({
+            pipeRunId: id,
+            path,
+            pipeSize: nominalSize,
+            material,
+            walls,
+            bonesContext: bones,
+          })
 
     const node = {
       object: 'node',
@@ -555,7 +641,9 @@ export const plumbingAgentOperations = {
       hasShutoffWithin6Ft: true,
       isHorizontalSanTee: false,
       isMainVentStack: false,
-      showFramingPenetrations: true,
+      showFramingPenetrations: system !== 'storm-drain',
+      ...(system === 'storm-drain' ? { xraySubSlab: true } : {}),
+      ...(typeof hasConcreteBlanket === 'boolean' ? { hasConcreteBlanket } : {}),
     } as unknown as AnyNode
 
     return {
@@ -849,6 +937,112 @@ export const plumbingAgentOperations = {
     })
     return {
       result: audit,
+    }
+  },
+
+  plumbing_route_storm_drain: (
+    nodes: SceneNodes,
+    input: {
+      levelId?: string
+      structureIds?: string[]
+      outfallPoint?: [number, number, number]
+      material?: StormPipeMaterial
+      minPipeSize?: StormPipeNominalSize
+      rainfallInPerHr?: number
+      designRainfallIn?: number
+      drawdownHours?: number
+      requiredMinCoverM?: number
+      clearExistingStormPipes?: boolean
+    },
+    ctx: AgentContext,
+  ) => {
+    const levelId = resolveLevelId(nodes, input.levelId, ctx)
+    if (!levelId) refuse('level_not_found', 'No level found in scene to route civil storm-drain network.')
+    const record = asRecord(nodes)
+
+    const deleteIds: string[] = []
+    if (input.clearExistingStormPipes) {
+      for (const n of Object.values(record)) {
+        if (n.type === 'plumbing:pipe-run' && n.system === 'storm-drain' && belongsToLevel(record, n, levelId)) {
+          deleteIds.push(n.id)
+        }
+      }
+    }
+
+    const planningNodes: Record<string, SceneNodeLike> = { ...record }
+    for (const delId of deleteIds) delete planningNodes[delId]
+
+    const plan = planStormDrainNetwork(planningNodes, {
+      levelId,
+      structureIds: input.structureIds,
+      outfallPoint: input.outfallPoint,
+      material: input.material ?? 'hdpe-storm',
+      minPipeSize: input.minPipeSize ?? '6"',
+      rainfallInPerHr: input.rainfallInPerHr ?? 4.0,
+      designRainfallIn: input.designRainfallIn ?? 1.5,
+      drawdownHours: input.drawdownHours ?? 2.0,
+      requiredMinCoverM: input.requiredMinCoverM ?? 0.6096,
+    })
+
+    const create: Array<{ node: AnyNode; parentId?: string }> = plan.pipeRuns.map((run) => ({
+      parentId: levelId,
+      node: {
+        object: 'node',
+        id: run.id,
+        type: 'plumbing:pipe-run',
+        name: run.name,
+        parentId: levelId,
+        visible: true,
+        metadata: {},
+        path: [...run.path],
+        system: 'storm-drain',
+        material: run.material,
+        nominalSize: run.nominalSize,
+        slopeInPerFt: run.slopeInPerFt,
+        dfuLoad: 0,
+        wsfuLoad: 0,
+        gasBtuh: 0,
+        ...(run.sourceNodeId && planningNodes[run.sourceNodeId] ? { sourceNodeId: run.sourceNodeId } : {}),
+        ...(run.targetNodeId && planningNodes[run.targetNodeId] ? { targetNodeId: run.targetNodeId } : {}),
+        hasCleanout: run.hasCleanout,
+        hasSedimentTrap: false,
+        hasShutoffWithin6Ft: true,
+        isHorizontalSanTee: false,
+        isMainVentStack: false,
+        showFramingPenetrations: false,
+        xraySubSlab: run.xraySubSlab,
+        contributingAreaSqft: run.contributingAreaSqft,
+        stormFlowCfs: run.stormFlowCfs,
+        hasConcreteBlanket: run.hasConcreteBlanket,
+      } as unknown as AnyNode,
+    }))
+
+    const simulatedNodes: Record<string, SceneNodeLike> = { ...planningNodes }
+    for (const item of create) {
+      simulatedNodes[item.node.id] = item.node as unknown as SceneNodeLike
+    }
+    const audit = auditScenePlumbing(simulatedNodes)
+
+    return {
+      result: {
+        ok: plan.network.ok,
+        summary: `Routed ${plan.pipeRuns.length} civil storm-drain (SD) run(s) across ${plan.structureCount} structure(s) (${plan.network.totalPipeLengthFt} ft total, peak ${plan.network.peakOutfallFlowGpm} GPM / ${plan.network.peakOutfallFlowCfs} CFS).`,
+        createdPipeRunIds: plan.pipeRuns.map((r) => r.id),
+        structureCount: plan.structureCount,
+        totalPipeLengthFt: plan.network.totalPipeLengthFt,
+        peakOutfallFlowCfs: plan.network.peakOutfallFlowCfs,
+        peakOutfallFlowGpm: plan.network.peakOutfallFlowGpm,
+        storageBalance: plan.network.storageBalance,
+        structureSchedule: plan.network.structureSchedule,
+        undergroundUtilitySegments: plan.network.undergroundUtilitySegments,
+        disconnectedStructureIds: plan.network.disconnectedStructureIds,
+        warnings: plan.network.warnings,
+        audit,
+      },
+      changes: {
+        ...(deleteIds.length > 0 ? { delete: deleteIds } : {}),
+        ...(create.length > 0 ? { create } : {}),
+      },
     }
   },
 } satisfies AgentOperations

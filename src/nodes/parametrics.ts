@@ -4,7 +4,8 @@
 
 import type { ParametricDescriptor } from '@pascal-app/core'
 import { getEquipmentElectricalDemand, getFixtureElectricalDemand } from '../ipc/framing-interop'
-import { type EquipmentKind, FIXTURE_SPECS, type FixtureKind, round2 } from '../ipc/tables'
+import { STORM_STRUCTURE_DEFAULT_SPECS } from '../ipc/storm-drain'
+import { type EquipmentKind, FIXTURE_SPECS, type FixtureKind, isStormEquipmentKind, round2 } from '../ipc/tables'
 import { EquipmentKindEnum, type PlumbingEquipmentNode } from './equipment'
 import { FixtureKindEnum, PipeNominalSizeEnum, type PlumbingFixtureNode } from './fixture'
 import { ManifoldKindEnum, type PlumbingManifoldNode } from './manifold'
@@ -30,6 +31,19 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
         { key: 'hasExpansionTank', kind: 'boolean', label: 'Expansion Tank (IPC 607.3)' },
       ],
     },
+    {
+      label: 'Civil Storm-Drain Structure (SD)',
+      fields: [
+        { key: 'rimElevationY', kind: 'number', unit: 'm', min: -10, max: 100, step: 0.05, label: 'Rim Elevation' },
+        { key: 'invertElevationY', kind: 'number', unit: 'm', min: -15, max: 100, step: 0.05, label: 'Invert Elevation' },
+        { key: 'structureDepthM', kind: 'number', unit: 'm', min: 0.2, max: 10, step: 0.1, label: 'Burial Depth' },
+        { key: 'sumpDepthM', kind: 'number', unit: 'm', min: 0, max: 3, step: 0.05, label: 'Sediment Sump Depth' },
+        { key: 'contributingAreaSqft', kind: 'number', unit: 'sq ft', min: 0, max: 500000, step: 100, label: 'Catchment Area' },
+        { key: 'runoffCoeff', kind: 'number', min: 0.05, max: 1, step: 0.05, label: 'Runoff Coeff (C)' },
+        { key: 'storageVolumeCuFt', kind: 'number', unit: 'cu ft', min: 0, max: 50000, step: 10, label: 'Detention Storage' },
+        { key: 'infiltrationRateInPerHr', kind: 'number', unit: 'in/hr', min: 0, max: 50, step: 0.25, label: 'Percolation Rate' },
+      ],
+    },
   ],
   derive: (next, patch, previous) => {
     const kind = next.equipmentKind as EquipmentKind
@@ -38,6 +52,43 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
       patch.equipmentKind !== undefined &&
       (!previous || patch.equipmentKind !== previous.equipmentKind)
     const wattsChanged = 'watts' in patch && typeof patch.watts === 'number'
+    const rimChanged =
+      'rimElevationY' in patch &&
+      typeof patch.rimElevationY === 'number' &&
+      Number.isFinite(patch.rimElevationY) &&
+      !('position' in patch)
+    const posChanged =
+      'position' in patch &&
+      Array.isArray(patch.position) &&
+      typeof patch.position[1] === 'number' &&
+      Number.isFinite(patch.position[1]) &&
+      !('rimElevationY' in patch)
+
+    const rimSync =
+      rimChanged && isStormEquipmentKind(kind)
+        ? { position: [next.position[0], patch.rimElevationY as number, next.position[2]] as [number, number, number] }
+        : posChanged && isStormEquipmentKind(kind)
+          ? { rimElevationY: next.position[1] }
+          : {}
+
+    if (kindChanged && isStormEquipmentKind(kind)) {
+      const spec = STORM_STRUCTURE_DEFAULT_SPECS[kind]
+      return {
+        ...rimSync,
+        watts: 0,
+        electricalDemand: null,
+        ...(!('gasBtuh' in patch) ? { gasBtuh: 0 } : {}),
+        ...(!('hasDrainPan' in patch) ? { hasDrainPan: false } : {}),
+        ...(!('hasTpDischarge' in patch) ? { hasTpDischarge: false } : {}),
+        ...(!('hasExpansionTank' in patch) ? { hasExpansionTank: false } : {}),
+        ...(!('structureDepthM' in patch) ? { structureDepthM: spec.defaultStructureDepthM } : {}),
+        ...(!('sumpDepthM' in patch) ? { sumpDepthM: spec.defaultSumpDepthM } : {}),
+        ...(!('storageVolumeCuFt' in patch) && spec.defaultStorageVolumeCuFt > 0
+          ? { storageVolumeCuFt: spec.defaultStorageVolumeCuFt }
+          : {}),
+        ...(!('contributingAreaSqft' in patch) && spec.isInlet ? { contributingAreaSqft: 1200 } : {}),
+      }
+    }
 
     if (kindChanged && !wattsChanged) {
       const demand = getEquipmentElectricalDemand(kind)
@@ -48,6 +99,7 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
             ? 199000
             : 0
       return {
+        ...rimSync,
         watts: demand?.loadVa ?? 0,
         electricalDemand: demand,
         ...(!('gasBtuh' in patch) ? { gasBtuh: defaultGasBtuh } : {}),
@@ -58,12 +110,13 @@ export const plumbingEquipmentParametrics: ParametricDescriptor<PlumbingEquipmen
       const customWatts = typeof next.watts === 'number' && next.watts > 0 ? next.watts : undefined
       const demand = getEquipmentElectricalDemand(kind, customWatts)
       return {
+        ...rimSync,
         watts: demand ? (customWatts ?? demand.loadVa) : (wattsChanged ? next.watts : 0),
         electricalDemand: demand,
       }
     }
 
-    return {}
+    return rimSync
   },
 }
 
@@ -164,7 +217,25 @@ export const plumbingPipeRunParametrics: ParametricDescriptor<PlumbingPipeRunNod
         { key: 'isMainVentStack', kind: 'boolean', label: 'Main Vent Stack Through Roof (IPC 903.1)' },
         { key: 'isHorizontalSanTee', kind: 'boolean', label: 'Horizontal Sanitary Tee (Flagged per IPC 706.3)' },
         { key: 'showFramingPenetrations', kind: 'boolean', label: 'Show 3D Stud Bore Rings & Nail Plates' },
+        { key: 'contributingAreaSqft', kind: 'number', unit: 'sq ft', min: 0, max: 500000, step: 100, label: 'Storm Catchment Area (SD)' },
+        { key: 'stormFlowCfs', kind: 'number', unit: 'CFS', min: 0, max: 500, step: 0.05, label: 'Storm Peak Flow (SD)' },
+        { key: 'hasConcreteBlanket', kind: 'boolean', label: 'Concrete Blanket Encasement (Shallow Cover)' },
       ],
     },
   ],
+  derive: (next, patch, previous) => {
+    const sysChanged =
+      'system' in patch &&
+      patch.system !== undefined &&
+      (!previous || patch.system !== previous.system)
+    if (sysChanged && next.system === 'storm-drain') {
+      return {
+        ...(!('material' in patch) ? { material: 'hdpe-storm' as const } : {}),
+        ...(!('nominalSize' in patch) ? { nominalSize: '6"' as const } : {}),
+        ...(!('showFramingPenetrations' in patch) ? { showFramingPenetrations: false } : {}),
+        ...(!('xraySubSlab' in patch) ? { xraySubSlab: true } : {}),
+      }
+    }
+    return {}
+  },
 }

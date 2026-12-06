@@ -2,9 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { Box3 } from 'three'
 import { PLUMBING_CAD_CATALOG, buildPipeRunCad, buildPlumbingCadPart } from '../cad/catalog'
 
-describe('47-Model Clean-Room MIT 3D Plumbing CAD Library', () => {
-  test('catalog contains all 47 parts and each builds non-empty 3D geometry with positive bounds', () => {
-    expect(PLUMBING_CAD_CATALOG.length).toBe(47)
+describe('51-Model Clean-Room MIT 3D Plumbing CAD Library', () => {
+  test('catalog contains all 51 parts (47 interior + 4 civil storm-drain) and each builds non-empty 3D geometry with positive bounds', () => {
+    expect(PLUMBING_CAD_CATALOG.length).toBe(51)
     const seenIds = new Set<string>()
 
     for (const part of PLUMBING_CAD_CATALOG) {

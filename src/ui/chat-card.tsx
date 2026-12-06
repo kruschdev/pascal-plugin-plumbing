@@ -36,7 +36,8 @@ export default function PlumbingChatCard({ toolName, output, state, actions }: C
   const lengthFt = typeof data?.lengthFt === 'number' ? data.lengthFt : null
   const slopeInPerFt = typeof data?.slopeInPerFt === 'number' ? data.slopeInPerFt : null
   const showSlope =
-    slopeInPerFt !== null && (slopeInPerFt !== 0 || data?.system === 'dwv-drain')
+    slopeInPerFt !== null &&
+    (slopeInPerFt !== 0 || data?.system === 'dwv-drain' || data?.system === 'storm-drain')
   const placedName = typeof data?.name === 'string' && data.name ? data.name : null
   const placedEquipmentKind = typeof data?.equipmentKind === 'string' ? data.equipmentKind : null
   const placedManifoldKind = typeof data?.manifoldKind === 'string' ? data.manifoldKind : null

@@ -12,8 +12,15 @@ export function buildEquipmentCad(params: {
   capacityGal?: number
   hasDrainPan?: boolean
   roughInOnly?: boolean
+  structureDepthM?: number
 }): Group {
-  const { equipmentKind, capacityGal = 50, hasDrainPan = true, roughInOnly = false } = params
+  const {
+    equipmentKind,
+    capacityGal = 50,
+    hasDrainPan = true,
+    roughInOnly = false,
+    structureDepthM,
+  } = params
   const pool = createPlumbingMaterialPool()
   const g = new Group()
   g.name = roughInOnly ? `plumbing-equipment-roughin-${equipmentKind}` : `plumbing-equipment-${equipmentKind}`
@@ -164,6 +171,103 @@ export function buildEquipmentCad(params: {
       add(new Mesh(new CylinderGeometry(0.062, 0.062, 0.34, 18), pool.pvcWhite), 0, 0, 0).rotation.z = Math.PI / 2
       add(new Mesh(new CylinderGeometry(0.075, 0.075, 0.14, 18), pool.pvcWhite), 0, 0.08, 0)
       add(new Mesh(new CylinderGeometry(0.08, 0.08, 0.03, 18), pool.absBlack), 0, 0.16, 0)
+      break
+    }
+
+    case 'catch-basin': {
+      // Precast concrete 24"x24" vault below grade (y=0 at rim) + cast-iron slotted traffic grate + knock-out boots
+      const depth =
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.4
+          ? structureDepthM
+          : 1.22
+      const w = 0.61
+      add(new Mesh(new BoxGeometry(w, depth, w), pool.precastConcrete), 0, -depth / 2, 0)
+      // Perimeter cast-iron frame collar at rim
+      add(new Mesh(new BoxGeometry(w + 0.05, 0.04, w + 0.05), pool.stormGrateIron), 0, 0.01, 0)
+      // Slotted ductile-iron traffic grate bars
+      for (let i = -2; i <= 2; i++) {
+        add(new Mesh(new BoxGeometry(w - 0.08, 0.02, 0.032), pool.castIron), 0, 0.03, i * 0.095)
+      }
+      // Side outlet & inlet rubber pipe boots at invert
+      const bootY = -Math.min(depth - 0.25, 0.76)
+      add(new Mesh(new CylinderGeometry(0.095, 0.095, 0.14, 16), pool.darkRubber), w / 2 + 0.04, bootY, 0).rotation.z =
+        Math.PI / 2
+      add(new Mesh(new CylinderGeometry(0.095, 0.095, 0.14, 16), pool.darkRubber), -w / 2 - 0.04, bootY + 0.04, 0).rotation.z =
+        Math.PI / 2
+      break
+    }
+
+    case 'drop-inlet': {
+      // Compact 18"x18" yard / curb drop inlet basin + domed/bar cast-iron grate + side outlet bell
+      const depth =
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.35
+          ? structureDepthM
+          : 0.91
+      const w = 0.46
+      add(new Mesh(new BoxGeometry(w, depth, w), pool.precastConcrete), 0, -depth / 2, 0)
+      add(new Mesh(new BoxGeometry(w + 0.04, 0.035, w + 0.04), pool.stormGrateIron), 0, 0.008, 0)
+      for (let i = -2; i <= 2; i++) {
+        add(new Mesh(new BoxGeometry(0.025, 0.02, w - 0.06), pool.castIron), i * 0.075, 0.026, 0)
+      }
+      const bootY = -Math.min(depth - 0.18, 0.66)
+      add(new Mesh(new CylinderGeometry(0.08, 0.08, 0.12, 16), pool.hdpeCorrugated), w / 2 + 0.04, bootY, 0).rotation.z =
+        Math.PI / 2
+      break
+    }
+
+    case 'drywell': {
+      // Perforated 48" diameter precast concrete seepage well + crushed-stone surround + manhole inspection lid
+      const depth =
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.6
+          ? structureDepthM
+          : 1.83
+      const r = 0.61
+      // Outer crushed-stone gravel envelope ring
+      add(new Mesh(new CylinderGeometry(r + 0.24, r + 0.24, depth * 0.85, 24), pool.gravelBed), 0, -depth * 0.57, 0)
+      // Precast concrete cylinder body
+      add(new Mesh(new CylinderGeometry(r, r, depth, 24), pool.precastConcrete), 0, -depth / 2, 0)
+      // Tapered cone top & cast-iron inspection cover at grade
+      add(new Mesh(new CylinderGeometry(0.32, r, 0.22, 24), pool.precastConcrete), 0, -0.11, 0)
+      add(new Mesh(new CylinderGeometry(0.34, 0.34, 0.04, 20), pool.stormGrateIron), 0, 0.01, 0)
+      // Inlet stub boot clamped safely inside the cylinder body even at shallow burial depth
+      const bootY = -Math.min(depth - 0.2, 0.76)
+      add(new Mesh(new CylinderGeometry(0.095, 0.095, 0.18, 16), pool.hdpeCorrugated), -r - 0.06, bootY, 0).rotation.z =
+        Math.PI / 2
+      break
+    }
+
+    case 'infiltration-chamber': {
+      // Subsurface arched corrugated polypropylene chamber (SC-740 class) on crushed-stone bedding
+      const depth =
+        typeof structureDepthM === 'number' && Number.isFinite(structureDepthM) && structureDepthM >= 0.4
+          ? structureDepthM
+          : 0.76
+      const w = 1.3
+      const len = 2.13
+      // Crushed-stone aggregate bedding foundation
+      add(new Mesh(new BoxGeometry(w + 0.36, 0.22, len + 0.36), pool.gravelBed), 0, -depth - 0.11, 0)
+      // Arched half-cylinder chamber shell: Rx(pi/2)*Ry(pi/2) maps local (x in [0,R], y in [-len/2,len/2], z in [-R,R])
+      // to upright arch sitting on the gravel bed (X in [-R,R], Y in [0,+R], Z in [-len/2,len/2])
+      const arch = add(
+        new Mesh(new CylinderGeometry(w / 2, w / 2, len, 20, 1, false, 0, Math.PI), pool.hdpeCorrugated),
+        0,
+        -depth,
+        0,
+      )
+      arch.rotation.set(Math.PI / 2, Math.PI / 2, 0)
+      // Structural stiffening corrugation ribs along length
+      for (let i = -3; i <= 3; i++) {
+        const rib = add(
+          new Mesh(new TorusGeometry(w / 2 + 0.012, 0.022, 8, 18, Math.PI), pool.pvcGreenSdr35),
+          0,
+          -depth,
+          i * (len / 7.5),
+        )
+        rib.rotation.z = 0
+      }
+      // Vertical 6" inspection port riser up to grade
+      add(new Mesh(new CylinderGeometry(0.085, 0.085, depth, 14), pool.pvcWhite), 0, -depth / 2, len * 0.35)
+      add(new Mesh(new CylinderGeometry(0.11, 0.11, 0.03, 14), pool.stormGrateIron), 0, 0.01, len * 0.35)
       break
     }
   }

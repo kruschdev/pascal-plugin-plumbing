@@ -21,6 +21,10 @@ const EquipmentKind = z.enum([
   'recirc-pump',
   'gas-meter',
   'backwater-valve',
+  'catch-basin',
+  'drop-inlet',
+  'drywell',
+  'infiltration-chamber',
 ])
 
 const FixtureKind = z.enum([
@@ -53,6 +57,7 @@ const PlumbingSystem = z.enum([
   'fuel-gas',
   'condensate',
   'dryer-vent',
+  'storm-drain',
 ])
 
 const PipeMaterial = z.enum([
@@ -67,6 +72,9 @@ const PipeMaterial = z.enum([
   'csst',
   'black-iron',
   'rigid-aluminum',
+  'hdpe-storm',
+  'pvc-sdr35',
+  'rcp-concrete',
 ])
 
 const PipeNominalSize = z.enum([
@@ -81,6 +89,12 @@ const PipeNominalSize = z.enum([
   '3"',
   '4"',
   '6"',
+  '8"',
+  '10"',
+  '12"',
+  '15"',
+  '18"',
+  '24"',
 ])
 
 export const plumbingAgentTools: PluginAgentTools = {
@@ -104,9 +118,9 @@ export const plumbingAgentTools: PluginAgentTools = {
   tools: [
     {
       name: 'plumbing_place_equipment',
-      title: 'Place plumbing mechanical equipment',
+      title: 'Place plumbing mechanical equipment or civil storm-drain structure',
       description:
-        'Place a water heater (electric/gas tank, tankless, HPWH), expansion tank, PRV/shutoff, water softener, sump/sewage pump, recirc pump, gas meter, or backwater valve with automatic electricalDemand metadata.',
+        'Place a water heater (electric/gas tank, tankless, HPWH), expansion tank, PRV/shutoff, water softener, sump/sewage pump, recirc pump, gas meter, backwater valve, or civil storm-drain structure (catch-basin, drop-inlet, drywell, infiltration-chamber).',
       runsIn: 'operation',
       input: {
         levelId: z.string().optional(),
@@ -114,11 +128,20 @@ export const plumbingAgentTools: PluginAgentTools = {
         equipmentKind: EquipmentKind.default('water-heater-tank-electric'),
         position: Vec3,
         rotation: z.number().default(0),
-        roomName: z.string().default('Utility'),
+        roomName: z.string().optional(),
         capacityGal: z.number().min(0).max(500).optional(),
         gasBtuh: z.number().min(0).max(500000).optional(),
         watts: z.number().min(0).max(50000).optional(),
         roomVolumeCuFt: z.number().min(0).max(50000).optional(),
+        rimElevationY: z.number().optional(),
+        invertElevationY: z.number().optional(),
+        sumpDepthM: z.number().min(0).max(3).optional(),
+        structureDepthM: z.number().min(0.2).max(10).optional(),
+        contributingAreaSqft: z.number().min(0).max(500000).optional(),
+        runoffCoeff: z.number().min(0.05).max(1).optional(),
+        storageVolumeCuFt: z.number().min(0).max(50000).optional(),
+        infiltrationRateInPerHr: z.number().min(0).max(50).optional(),
+        outletTargetId: z.string().optional(),
       },
       annotations: { destructiveHint: false, idempotentHint: false },
     },
@@ -246,13 +269,35 @@ export const plumbingAgentTools: PluginAgentTools = {
       name: 'plumbing_audit_ipc',
       title: 'Audit scene for IPC, UPC, IFGC, IRC & NEC 110.26(E) compliance',
       description:
-        'Audit all plumbing equipment, fixtures, and pipe runs for DWV slope, 2x6 wet walls, trap-arm limits, vent flood-rim clearance, supply velocity, gas drip legs, dryer vents, structural clashes, NEC 110.26(E) panel keep-outs, and unwired electrical demands.',
+        'Audit all plumbing equipment, fixtures, and pipe runs for DWV slope, 2x6 wet walls, trap-arm limits, vent flood-rim clearance, supply velocity, gas drip legs, dryer vents, civil storm-drain slope/cover/storage, structural clashes, NEC 110.26(E) panel keep-outs, and unwired electrical demands.',
       runsIn: 'operation',
       input: {
         codeEdition: z.enum(['IPC-2021', 'UPC-2021']).default('IPC-2021'),
         occupancy: z.enum(['residential', 'commercial']).optional(),
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    },
+    {
+      name: 'plumbing_route_storm_drain',
+      title: 'Route civil storm-drain (SD) gravity network',
+      description:
+        'Wire catch basins, drop inlets, drywells, and infiltration chambers into a convergent below-grade gravity storm-drain (SD) pipe network with Rational Method runoff, Manning pipe sizing, continuous invert scheduling, building-footprint detours, burial cover checks, and subsurface storage balance.',
+      runsIn: 'operation',
+      input: {
+        levelId: z.string().optional(),
+        structureIds: z.array(z.string()).optional(),
+        outfallPoint: Vec3.optional(),
+        material: z
+          .enum(['hdpe-storm', 'pvc-sdr35', 'rcp-concrete', 'pvc-dwv', 'abs-dwv', 'cast-iron'])
+          .default('hdpe-storm'),
+        minPipeSize: z.enum(['4"', '6"', '8"', '10"', '12"', '15"', '18"', '24"']).default('6"'),
+        rainfallInPerHr: z.number().min(0.1).max(20).default(4.0),
+        designRainfallIn: z.number().min(0.1).max(24).default(1.5),
+        drawdownHours: z.number().min(0.1).max(72).default(2.0),
+        requiredMinCoverM: z.number().min(0).max(5).default(0.6096),
+        clearExistingStormPipes: z.boolean().default(false),
+      },
+      annotations: { destructiveHint: false, idempotentHint: false },
     },
   ],
 }

@@ -73,6 +73,10 @@ const EQUIPMENT_PRICES: Readonly<Record<EquipmentKind, { mat: number; hrs: numbe
   'recirc-pump': { mat: 295, hrs: 2.0, label: 'Hot Water Recirculation Pump + Aquastat' },
   'gas-meter': { mat: 320, hrs: 2.5, label: 'Gas Service Meter Bar & Regulator Assembly' },
   'backwater-valve': { mat: 195, hrs: 2.0, label: 'Mainline Backwater Valve (IPC 714)' },
+  'catch-basin': { mat: 685, hrs: 5.5, label: 'Precast Concrete Catch Basin (24"x24") w/ Ductile Iron Grate' },
+  'drop-inlet': { mat: 365, hrs: 3.5, label: 'Yard / Curb Drop Inlet (18"x18") w/ Cast-Iron Grate' },
+  drywell: { mat: 1450, hrs: 9.0, label: 'Perforated Concrete Drywell (48" Dia x 6 ft) + Gravel Envelope' },
+  'infiltration-chamber': { mat: 1280, hrs: 7.5, label: 'Subsurface Arch Infiltration Chamber Module (SC-740) + Crushed Stone' },
 }
 
 const MANIFOLD_PRICES: Readonly<Record<ManifoldKind, { mat: number; hrs: number; label: string }>> = {
@@ -102,7 +106,7 @@ const FIXTURE_ROUGH_PRICES: Readonly<Record<FixtureKind, { mat: number; hrs: num
   'grease-interceptor': { mat: 1150, hrs: 6.0 },
 }
 
-const PEX_ROLL_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const PEX_ROLL_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 52,
   '1/2"': 62,
   '3/4"': 95,
@@ -116,7 +120,7 @@ const PEX_ROLL_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
   '6"': 2100,
 }
 
-const COPPER_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const COPPER_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 42,
   '1/2"': 54,
   '3/4"': 86,
@@ -130,7 +134,7 @@ const COPPER_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
   '6"': 1850,
 }
 
-const DWV_PLASTIC_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const DWV_PLASTIC_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 8,
   '1/2"': 9,
   '3/4"': 10,
@@ -142,9 +146,15 @@ const DWV_PLASTIC_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>>
   '3"': 28,
   '4"': 42,
   '6"': 86,
+  '8"': 145,
+  '10"': 225,
+  '12"': 320,
+  '15"': 460,
+  '18"': 640,
+  '24"': 980,
 }
 
-const CAST_IRON_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const CAST_IRON_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 48,
   '1/2"': 52,
   '3/4"': 56,
@@ -156,9 +166,15 @@ const CAST_IRON_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> =
   '3"': 92,
   '4"': 125,
   '6"': 215,
+  '8"': 340,
+  '10"': 495,
+  '12"': 680,
+  '15"': 920,
+  '18"': 1280,
+  '24"': 1950,
 }
 
-const BLACK_IRON_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const BLACK_IRON_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 28,
   '1/2"': 36,
   '3/4"': 48,
@@ -172,7 +188,7 @@ const BLACK_IRON_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> 
   '6"': 720,
 }
 
-const CSST_ROLL_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const CSST_ROLL_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 135,
   '1/2"': 165,
   '3/4"': 225,
@@ -186,7 +202,7 @@ const CSST_ROLL_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
   '6"': 2400,
 }
 
-const CPVC_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
+const CPVC_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
   '3/8"': 12,
   '1/2"': 14,
   '3/4"': 20,
@@ -200,12 +216,57 @@ const CPVC_STICK_PRICE_BY_SIZE: Readonly<Record<PipeNominalSize, number>> = {
   '6"': 390,
 }
 
+const HDPE_STORM_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
+  '4"': 34,
+  '6"': 56,
+  '8"': 88,
+  '10"': 132,
+  '12"': 185,
+  '15"': 260,
+  '18"': 365,
+  '24"': 560,
+}
+
+const PVC_SDR35_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
+  '4"': 28,
+  '6"': 48,
+  '8"': 82,
+  '10"': 128,
+  '12"': 188,
+  '15"': 295,
+  '18"': 425,
+  '24"': 680,
+}
+
+const RCP_CONCRETE_STICK_PRICE_BY_SIZE: Readonly<Partial<Record<PipeNominalSize, number>>> = {
+  '4"': 65,
+  '6"': 88,
+  '8"': 115,
+  '10"': 145,
+  '12"': 185,
+  '15"': 245,
+  '18"': 320,
+  '24"': 485,
+}
+
 function pipeUnitPricing(material: PipeMaterial, size: PipeNominalSize): {
   unit: string
   unitFt: number
   matPerUnit: number
   hrsPer100Ft: number
 } {
+  if (material === 'hdpe-storm') {
+    const mat = HDPE_STORM_STICK_PRICE_BY_SIZE[size] ?? 185
+    return { unit: '20 ft stick', unitFt: 20, matPerUnit: mat, hrsPer100Ft: 6.5 }
+  }
+  if (material === 'pvc-sdr35') {
+    const mat = PVC_SDR35_STICK_PRICE_BY_SIZE[size] ?? 82
+    return { unit: '14 ft stick', unitFt: 14, matPerUnit: mat, hrsPer100Ft: 6.0 }
+  }
+  if (material === 'rcp-concrete') {
+    const mat = RCP_CONCRETE_STICK_PRICE_BY_SIZE[size] ?? 185
+    return { unit: '8 ft joint', unitFt: 8, matPerUnit: mat, hrsPer100Ft: 12.0 }
+  }
   if (material === 'pex-a' || material === 'pex-b') {
     const mat = PEX_ROLL_PRICE_BY_SIZE[size] ?? 95
     return { unit: '100 ft roll', unitFt: 100, matPerUnit: mat, hrsPer100Ft: 3.2 }
@@ -416,12 +477,19 @@ export function buildPlumbingBom(
     pipeRunIdsByKey.set(mapKey, list)
   }
   let totalPipeFt = 0
+  let totalInteriorPipeFt = 0
   let totalDwvFt = 0
   let totalSupplyFt = 0
+  let totalStormFt = 0
   for (const row of schedule.pipeSummary) {
     const billedFt = row.totalLengthFt * 1.1
     if (billedFt <= 0) continue
     totalPipeFt += billedFt
+    if (row.system === 'storm-drain') {
+      totalStormFt += billedFt
+    } else {
+      totalInteriorPipeFt += billedFt
+    }
     if (row.system === 'dwv-drain' || row.system === 'dwv-vent') totalDwvFt += billedFt
     if (row.system === 'cold-water' || row.system === 'hot-water' || row.system === 'hot-recirc') {
       totalSupplyFt += billedFt
@@ -482,7 +550,14 @@ export function buildPlumbingBom(
       : 0
     const dwvFittings = hasDwvScope ? Math.ceil(dwvFixtureCount * 3 + totalDwvFt / 10) : 0
     const supplyFittings = hasSupplyScope ? Math.ceil(supplyFixtureCount * 4 + totalSupplyFt / 15) : 0
-    const hangers = Math.ceil(totalPipeFt / 4)
+    const hangers = Math.ceil(totalInteriorPipeFt / 4)
+    const stormRunNodeIds = pipeRunEntries
+      .filter((r) => r.system === 'storm-drain')
+      .map((r) => r.nodeId)
+    const interiorRunNodeIds = pipeRunEntries
+      .filter((r) => r.system !== 'storm-drain')
+      .map((r) => r.nodeId)
+    const stormBeddingCuYd = totalStormFt > 0 ? round2((totalStormFt * 2.0 * 1.0) / 27) : 0
     const NO_ANGLE_STOP_FIXTURES = new Set<FixtureKind>([
       'bathtub',
       'shower',
@@ -521,7 +596,10 @@ export function buildPlumbingBom(
     addLine('Fittings & Accessories', 'P-Trap Assemblies (1-1/2" / 2")', 'ea', pTraps, 16, pTraps * 0.25, pTrapFixtures.map((f) => f.nodeId))
     addLine('Fittings & Accessories', 'Cleanout Tees & Brass/PVC Plugs', 'ea', cleanouts, 24, cleanouts * 0.4, cleanoutNodeIds)
     addLine('Fittings & Accessories', 'Quarter-Turn Angle Stops & Braided Supply Lines', 'ea', angleStops, 18, angleStops * 0.15, angleStopNodeIds)
-    addLine('Fittings & Accessories', 'Pipe Hangers, J-Hooks, Nail Plates & Solvent Cement', 'ea', hangers, 2.5, hangers * 0.04, pipeRunEntries.map((r) => r.nodeId))
+    addLine('Fittings & Accessories', 'Pipe Hangers, J-Hooks, Nail Plates & Solvent Cement', 'ea', hangers, 2.5, hangers * 0.04, interiorRunNodeIds)
+    if (stormBeddingCuYd > 0) {
+      addLine('Fittings & Accessories', 'Storm Drain Trench Crushed-Stone Bedding & Geotextile Fabric', 'cy', stormBeddingCuYd, 58, stormBeddingCuYd * 0.65, stormRunNodeIds)
+    }
   }
 
   const subtotalMaterialUsd = round2(lines.reduce((s, l) => s + l.materialUsd, 0))
@@ -599,10 +677,22 @@ function classifyPlumbingBomLine(line: PlumbingBomLine): {
     return { costScope: 'allowance', csiMasterFormat: '22 41 00' }
   }
   if (line.category === 'Equipment' || line.category === 'Manifolds') {
+    if (/\b(?:catch\s*basin|drop\s*inlet)\b/.test(lower)) {
+      return { costScope: 'assembly', csiMasterFormat: '33 49 13' }
+    }
+    if (/\b(?:drywell|infiltration\s*chamber)\b/.test(lower)) {
+      return { costScope: 'assembly', csiMasterFormat: '33 46 16' }
+    }
     return { costScope: 'assembly' }
   }
   if (line.category === 'Fittings & Accessories') {
+    if (/\bstorm\s*drain\b/.test(lower)) {
+      return { costScope: 'consumable', csiMasterFormat: '33 42 13' }
+    }
     return { costScope: 'consumable' }
+  }
+  if (/\b(?:storm[\s-]*drain|hdpe-storm|pvc-sdr35|rcp-concrete)\b/.test(lower)) {
+    return { costScope: 'rough-in', csiMasterFormat: '33 42 13' }
   }
   if (/\b(?:dwv|abs|pvc|drain|vent|waste|sanitary|cast\s*iron|no-hub)\b/.test(lower)) {
     return { costScope: 'rough-in', csiMasterFormat: '22 13 16' }

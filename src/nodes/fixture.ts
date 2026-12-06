@@ -54,6 +54,12 @@ export const PipeNominalSizeEnum = z.enum([
   '3"',
   '4"',
   '6"',
+  '8"',
+  '10"',
+  '12"',
+  '15"',
+  '18"',
+  '24"',
 ])
 
 export const PlumbingFixtureNode = BaseNode.extend({

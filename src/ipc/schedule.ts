@@ -22,6 +22,11 @@ import {
   wsfuToGpm,
 } from './sizing'
 import {
+  calculateRationalRunoff,
+  evaluateStormStorageBalance,
+  extractSceneStormStructures,
+} from './storm-drain'
+import {
   type CodeEdition,
   type EquipmentKind,
   FIXTURE_SPECS,
@@ -101,11 +106,26 @@ export type PlumbingLoadSummary = {
   waterHeaterRecommendation: ReturnType<typeof sizeWaterHeater>
 }
 
+export type StormDrainScheduleSummary = {
+  catchBasinCount: number
+  dropInletCount: number
+  drywellCount: number
+  infiltrationChamberCount: number
+  stormPipeRunCount: number
+  totalStormPipeFt: number
+  totalContributingAreaSqft: number
+  peakStormFlowCfs: number
+  peakStormFlowGpm: number
+  totalStorageVolumeCuFt: number
+  storageSufficient: boolean
+}
+
 export type PlumbingSchedule = {
   fixtures: FixtureScheduleRow[]
   pipeSummary: PipeSystemSummaryRow[]
   electricalCoordination: ElectricalCoordinationRow[]
   loads: PlumbingLoadSummary
+  stormDrain?: StormDrainScheduleSummary
 }
 
 /**
@@ -587,6 +607,38 @@ export function buildPlumbingSchedule(
         })
       : null
 
+  const stormStructures = extractSceneStormStructures(nodes, null)
+  const stormPipeRows = [...pipeMap.values()].filter((r) => r.system === 'storm-drain')
+  let stormDrain: StormDrainScheduleSummary | undefined
+  if (stormStructures.length > 0 || stormPipeRows.length > 0) {
+    const storage = evaluateStormStorageBalance({ structures: stormStructures })
+    let weightedCA = 0
+    for (const s of stormStructures) {
+      const a = typeof s.contributingAreaSqft === 'number' && Number.isFinite(s.contributingAreaSqft) && s.contributingAreaSqft > 0 ? s.contributingAreaSqft : 0
+      const c = typeof s.runoffCoeff === 'number' && Number.isFinite(s.runoffCoeff) ? Math.max(0.05, Math.min(1, s.runoffCoeff)) : 0.85
+      weightedCA += a * c
+    }
+    const effectiveC =
+      storage.totalContributingAreaSqft > 1e-6 ? weightedCA / storage.totalContributingAreaSqft : 0.85
+    const runoff = calculateRationalRunoff({
+      drainageAreaSqft: storage.totalContributingAreaSqft,
+      runoffCoeff: effectiveC,
+    })
+    stormDrain = {
+      catchBasinCount: stormStructures.filter((s) => s.kind === 'catch-basin').length,
+      dropInletCount: stormStructures.filter((s) => s.kind === 'drop-inlet').length,
+      drywellCount: stormStructures.filter((s) => s.kind === 'drywell').length,
+      infiltrationChamberCount: stormStructures.filter((s) => s.kind === 'infiltration-chamber').length,
+      stormPipeRunCount: stormPipeRows.reduce((s, r) => s + r.runCount, 0),
+      totalStormPipeFt: round2(stormPipeRows.reduce((s, r) => s + r.totalLengthFt, 0)),
+      totalContributingAreaSqft: storage.totalContributingAreaSqft,
+      peakStormFlowCfs: runoff.flowCfs,
+      peakStormFlowGpm: runoff.flowGpm,
+      totalStorageVolumeCuFt: storage.totalStorageVolumeCuFt,
+      storageSufficient: storage.sufficient,
+    }
+  }
+
   const result: PlumbingSchedule = {
     fixtures,
     pipeSummary: [...pipeMap.values()].sort((a, b) => a.system.localeCompare(b.system)),
@@ -611,6 +663,7 @@ export function buildPlumbingSchedule(
       recommendedGasMain: gasSizing ? gasSizing.recommendedSize : null,
       waterHeaterRecommendation: whRec,
     },
+    ...(stormDrain ? { stormDrain } : {}),
   }
   byKey.set(cacheKey, result)
   return result

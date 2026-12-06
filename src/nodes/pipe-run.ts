@@ -45,6 +45,7 @@ export const PlumbingSystemEnum = z.enum([
   'fuel-gas',
   'condensate',
   'dryer-vent',
+  'storm-drain',
 ])
 
 export const PipeMaterialEnum = z.enum([
@@ -59,6 +60,9 @@ export const PipeMaterialEnum = z.enum([
   'csst',
   'black-iron',
   'rigid-aluminum',
+  'hdpe-storm',
+  'pvc-sdr35',
+  'rcp-concrete',
 ])
 
 export const PlumbingPipeRunNode = BaseNode.extend({
@@ -86,6 +90,12 @@ export const PlumbingPipeRunNode = BaseNode.extend({
   xraySubSlab: z.boolean().default(false),
   /** Optional revision token bumped when adjacent walls/framing change to invalidate cached 3D bore collars. */
   framingRevision: z.number().int().min(0).optional(),
+  /** Cumulative contributing drainage area (sq ft) for civil storm-drain (`storm-drain`) pipe runs. */
+  contributingAreaSqft: z.number().min(0).max(500000).optional(),
+  /** Rational Method peak storm runoff (CFS) carried by a civil storm-drain pipe run. */
+  stormFlowCfs: z.number().min(0).max(500).optional(),
+  /** Concrete blanket / CLSM encasement protection when burial cover is below civil minimum. */
+  hasConcreteBlanket: z.boolean().optional(),
 })
 
 export type PlumbingPipeRunNode = z.infer<typeof PlumbingPipeRunNode>
@@ -140,13 +150,15 @@ export function getPlumbingPipeRunPorts(node: PlumbingPipeRunNode): NodePort[] {
     }
   }
   const sys =
-    node.system.startsWith('dwv') || node.system === 'condensate'
-      ? 'dwv'
-      : node.system === 'fuel-gas'
-        ? 'gas'
-        : node.system === 'dryer-vent'
-          ? 'exhaust'
-          : 'water'
+    node.system === 'storm-drain'
+      ? 'storm'
+      : node.system.startsWith('dwv') || node.system === 'condensate'
+        ? 'dwv'
+        : node.system === 'fuel-gas'
+          ? 'gas'
+          : node.system === 'dryer-vent'
+            ? 'exhaust'
+            : 'water'
   const diameter = PIPE_NOMINAL_INCHES[node.nominalSize as PipeNominalSize] ?? 1
   return [
     { id: 'start', position: start, direction: normalizeDir(start, second, -1), diameter, system: sys },
@@ -163,6 +175,7 @@ export function buildPlumbingPipeRunGeometry(
   if (
     validPath.length >= 2 &&
     node.showFramingPenetrations &&
+    node.system !== 'storm-drain' &&
     ctx &&
     typeof ctx === 'object' &&
     'nodes' in ctx &&
@@ -195,10 +208,12 @@ export function buildPlumbingPipeRunGeometry(
   // Sub-Slab X-Ray Ground Visibility: render ONLY below-grade pipe segments/fittings (maxY < 0.04 m)
   // through Pascal's opaque y=0 ground plane and floor slab so above-grade risers & bore collars stay
   // properly depth-tested behind opaque walls and cabinets.
-  const hasBelowGradePoint = validPath.some((p) => p[1] < -0.005)
+  const isStormXray = node.system === 'storm-drain'
+  const hasBelowGradePoint = isStormXray || validPath.some((p) => p[1] < -0.005)
   if (node.xraySubSlab && hasBelowGradePoint && node.system !== 'dwv-vent') {
     const isDarkDwv =
-      node.system === 'dwv-drain' && (node.material === 'abs-dwv' || node.material === 'cast-iron')
+      (node.system === 'dwv-drain' && (node.material === 'abs-dwv' || node.material === 'cast-iron')) ||
+      (node.system === 'storm-drain' && node.material === 'hdpe-storm')
     group.updateMatrixWorld(true)
     const meshBox = new Box3()
     const xrayCloneByBase = new Map<MeshStandardMaterial, MeshStandardMaterial>()
@@ -221,8 +236,10 @@ export function buildPlumbingPipeRunGeometry(
     }
     group.traverse((obj) => {
       if (!(obj instanceof Mesh)) return
-      meshBox.setFromObject(obj)
-      if (!Number.isFinite(meshBox.max.y) || meshBox.max.y >= 0.04) return
+      if (!isStormXray) {
+        meshBox.setFromObject(obj)
+        if (!Number.isFinite(meshBox.max.y) || meshBox.max.y >= 0.04) return
+      }
       obj.renderOrder = 30
       if (Array.isArray(obj.material)) {
         obj.material = obj.material.map((m) =>
