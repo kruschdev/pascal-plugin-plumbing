@@ -5,7 +5,16 @@
  * Framework-free: zero React, Three.js, or `@pascal-app/*` imports.
  */
 
-import { evaluatePlacementCandidate, resolveLevelBuildingId } from '@kruschdev/pascal-mep-kernel'
+import {
+  type FramingMemberObstacle,
+  type FramingRunSpec,
+  PLUMBING_FRAMING_CLASH_POLICY,
+  type Vec3,
+  auditRunFramingClashes,
+  evaluatePlacementCandidate,
+  parseNominalInches,
+  resolveLevelBuildingId,
+} from '@kruschdev/pascal-mep-kernel'
 import {
   type BonesPlumbingContext,
   type SceneNodeLike,
@@ -106,20 +115,70 @@ function resolveNodeBuildingKey(
   return '__default_building__'
 }
 
+function resolvePipeRunOuterDiameterM(run: SceneNodeLike): number {
+  if (typeof run.outerDiameterM === 'number' && Number.isFinite(run.outerDiameterM) && run.outerDiameterM > 0) {
+    return run.outerDiameterM
+  }
+  const rawNominal = run.nominalSize ?? run.nominalSizeIn ?? run.diameterIn
+  if (typeof rawNominal === 'string' && rawNominal.trim() !== '') {
+    const normalized = rawNominal.trim().endsWith('"')
+      ? rawNominal.trim()
+      : `${rawNominal.trim().replace(/\s*(?:in\.?|inches)$/i, '').replace(/\s+/g, '-')}"`
+    const mat = (typeof run.material === 'string' ? run.material : 'pex-a') as PipeMaterial
+    const od = getPipeOuterDiameterM(normalized as PipeNominalSize, mat)
+    if (Number.isFinite(od) && od > 0) return od
+  }
+  const nominalIn =
+    parseNominalInches(run.nominalSizeIn) ??
+    parseNominalInches(run.diameterIn) ??
+    parseNominalInches(run.nominalSize) ??
+    0.75
+  return nominalIn * 0.0254 + 0.008
+}
+
+function extractPipeRunPath(run: SceneNodeLike): Vec3[] {
+  const raw = Array.isArray(run.path) ? run.path : Array.isArray(run.points) ? run.points : null
+  if (!raw || raw.length < 2) return []
+  const pts: Vec3[] = []
+  for (const p of raw) {
+    if (
+      Array.isArray(p) &&
+      p.length >= 3 &&
+      typeof p[0] === 'number' &&
+      typeof p[1] === 'number' &&
+      typeof p[2] === 'number' &&
+      Number.isFinite(p[0]) &&
+      Number.isFinite(p[1]) &&
+      Number.isFinite(p[2])
+    ) {
+      pts.push([p[0], p[1], p[2]])
+    }
+  }
+  return pts.length >= 2 ? pts : []
+}
+
 export function auditScenePlumbing(
   nodes: Readonly<Record<string, SceneNodeLike>>,
-  options: { codeEdition?: CodeEdition; occupancy?: OccupancyType } = {},
+  options: {
+    codeEdition?: CodeEdition
+    occupancy?: OccupancyType
+    framingObstacles?: ReadonlyArray<FramingMemberObstacle>
+  } = {},
 ): PlumbingAuditResult {
   const codeEdition = options.codeEdition ?? 'IPC-2021'
+  const hasFramingObstacles = Boolean(options.framingObstacles && options.framingObstacles.length > 0)
   const cacheKey = `${codeEdition}|${options.occupancy ?? '__auto__'}`
 
-  let byEdition = auditCache.get(nodes)
-  if (!byEdition) {
-    byEdition = new Map()
-    auditCache.set(nodes, byEdition)
+  let byEdition: Map<string, PlumbingAuditResult> | undefined
+  if (!hasFramingObstacles) {
+    byEdition = auditCache.get(nodes)
+    if (!byEdition) {
+      byEdition = new Map()
+      auditCache.set(nodes, byEdition)
+    }
+    const cached = byEdition.get(cacheKey)
+    if (cached) return cached
   }
-  const cached = byEdition.get(cacheKey)
-  if (cached) return cached
 
   const all = Object.values(nodes)
   const fixtures = all.filter((n) => n.type === 'plumbing:fixture')
@@ -1208,6 +1267,47 @@ export function auditScenePlumbing(
     }
   }
 
+  // 3D Structural Framing Clash Audit (IRC R602.6 / R502.8 legal bores vs uncuttable LVL/truss/rafter/beam)
+  const framingObstacles = options.framingObstacles
+  if (framingObstacles && framingObstacles.length > 0 && pipeRuns.length > 0) {
+    const framingRuns: FramingRunSpec[] = []
+    for (const run of pipeRuns) {
+      const path = extractPipeRunPath(run)
+      if (path.length < 2) continue
+      const outerDiameterM = resolvePipeRunOuterDiameterM(run)
+      framingRuns.push({
+        id: run.id,
+        name: typeof run.name === 'string' ? run.name : run.id,
+        trade: 'plumbing',
+        levelId: resolveNodeLevelId(nodes, run),
+        nodeId: run.id,
+        path,
+        outerWidthM: outerDiameterM,
+        outerHeightM: outerDiameterM,
+        isRound: true,
+      })
+    }
+    if (framingRuns.length > 0) {
+      const clashes = auditRunFramingClashes(
+        framingRuns,
+        framingObstacles,
+        PLUMBING_FRAMING_CLASH_POLICY,
+        nodes,
+      )
+      for (const clash of clashes) {
+        push({
+          severity: 'error',
+          codeRef: clash.codeRef,
+          title: `Pipe framing clash with ${clash.framingMemberKind} (${clash.framingMemberLabel})`,
+          detail: clash.detail,
+          suggestedFix:
+            'Reroute pipe clear of uncuttable structural framing or within IRC R602.6 / R502.8 stud and joist bore limits.',
+          nodeIds: [clash.runId, clash.framingMemberId],
+        })
+      }
+    }
+  }
+
   const result: PlumbingAuditResult = {
     codeEdition,
     errorCount: findings.filter((f) => f.severity === 'error').length,
@@ -1215,6 +1315,8 @@ export function auditScenePlumbing(
     infoCount: findings.filter((f) => f.severity === 'info').length,
     findings,
   }
-  byEdition.set(cacheKey, result)
+  if (!hasFramingObstacles && byEdition) {
+    byEdition.set(cacheKey, result)
+  }
   return result
 }

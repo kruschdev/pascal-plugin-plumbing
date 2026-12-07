@@ -19,6 +19,7 @@ import {
   type OccupancyObstacle,
   type RoutingPhysicsMode,
   TradeOccupancyGrid,
+  type VaultedCeilingVolumeSpec,
   compileBuildingAnatomy,
   compileLegalCavityGraph,
   compileLevelRoofShell,
@@ -26,6 +27,8 @@ import {
   extractBaseRoomPolygons,
   extractCanonicalWalls,
   extractTradeOccupancyObstacles,
+  extractVaultedCeilingVolumes,
+  pathClearOfVaultedCeilings,
   pointInPolygon2D as kernelPointInPolygon2D,
   polygonAreaAndCentroid as kernelPolygonAreaAndCentroid,
   polylineHorizontalLengthM as kernelPolylineHorizontalLengthM,
@@ -1048,6 +1051,7 @@ function getOrCompileDefaultCavityGraph(
     roofClearanceM: number
     pipeRadiusM: number
     subFloorElevationM: number
+    vaultedCeilings?: ReadonlyArray<VaultedCeilingVolumeSpec>
   },
 ): LegalCavityGraph {
   let byKey = defaultCavityGraphCache.get(anatomy)
@@ -1055,7 +1059,16 @@ function getOrCompileDefaultCavityGraph(
     byKey = new Map()
     defaultCavityGraphCache.set(anatomy, byKey)
   }
-  const key = `${levelId === null ? '__all__' : JSON.stringify(levelId)}|${opts.subFloorElevationM}|${opts.roofClearanceM}|${opts.pipeRadiusM}`
+  const vaultSig =
+    opts.vaultedCeilings && opts.vaultedCeilings.length > 0
+      ? opts.vaultedCeilings
+          .map(
+            (v) =>
+              `${v.ceilingId}:${v.spanAxis}:${v.spanMin.toFixed(2)}:${v.spanMax.toFixed(2)}:${v.runMin.toFixed(2)}:${v.runMax.toFixed(2)}:${v.interiorSpringlineM.toFixed(2)}:${v.peakHeightM.toFixed(2)}:${v.collarTieTopY.toFixed(2)}:${v.polygon.map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(';')}`,
+          )
+          .join(',')
+      : ''
+  const key = `${levelId === null ? '__all__' : JSON.stringify(levelId)}|${opts.subFloorElevationM}|${opts.roofClearanceM}|${opts.pipeRadiusM}|${vaultSig}`
   let graph = byKey.get(key)
   if (!graph) {
     graph = compileLegalCavityGraph(anatomy, levelId, {
@@ -1063,6 +1076,9 @@ function getOrCompileDefaultCavityGraph(
       halfY: opts.pipeRadiusM,
       halfXZ: opts.pipeRadiusM,
       subFloorElevationM: opts.subFloorElevationM,
+      ...(opts.vaultedCeilings && opts.vaultedCeilings.length > 0
+        ? { vaultedCeilings: opts.vaultedCeilings }
+        : {}),
     })
     byKey.set(key, graph)
   }
@@ -1100,6 +1116,9 @@ export function routePlumbingViaLegalCavity(
 
   const levelId = params.levelId ?? null
   const anatomy = params.anatomy ?? compileBuildingAnatomy(params.nodes ?? {})
+  const vaultedCeilings: ReadonlyArray<VaultedCeilingVolumeSpec> =
+    (params as { vaultedCeilings?: ReadonlyArray<VaultedCeilingVolumeSpec> }).vaultedCeilings ??
+    (params.nodes ? extractVaultedCeilingVolumes(params.nodes, levelId) : [])
   const pipeRadiusM =
     params.pipeRadiusM ?? (nominalSize ? getPipeOuterDiameterM(nominalSize, material) / 2 : 0.025)
 
@@ -1117,6 +1136,7 @@ export function routePlumbingViaLegalCavity(
       roofClearanceM,
       pipeRadiusM,
       subFloorElevationM: defaultSubFloorY,
+      vaultedCeilings,
     })
 
   let occupancy = params.occupancy
@@ -1589,6 +1609,14 @@ export function routeVentRun(params: {
   let bestStudBores = countIllegalStudBores(primary)
   let bestTieInY = tieInHeightM
   let detoured = false
+  const vaultedCeilings: ReadonlyArray<VaultedCeilingVolumeSpec> =
+    (cavityContext as { vaultedCeilings?: ReadonlyArray<VaultedCeilingVolumeSpec> } | undefined)
+      ?.vaultedCeilings ??
+    (cavityContext?.nodes
+      ? extractVaultedCeilingVolumes(cavityContext.nodes, cavityContext.levelId ?? null)
+      : [])
+  let bestVaultViolation =
+    vaultedCeilings.length > 0 && !pathClearOfVaultedCeilings(bestPath, vaultedCeilings, pipeRadiusM)
 
   // Wall-Cavity-First Vent Concealment: when scene walls/cavity graph are present, try routing
   // along connected top-plate wall cavities first (strictly < wallH so 100% hidden in Full Walls mode
@@ -1635,16 +1663,24 @@ export function routeVentRun(params: {
             !exceedsEnvelopeXZ(cand, wallEnv) &&
             !exceedsConcaveFootprint(cand, cavityContext, checkFootprint) &&
             !exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt) &&
+            pathClearOfVaultedCeilings(cand, vaultedCeilings, pipeRadiusM) &&
             countIllegalStudBores(cand) === 0 &&
             detectPlumbingClashes(cand, obstacles, pipeRadiusM).length === 0
           ) {
-            if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation || bestStudBores > 0) {
+            if (
+              bestClashes.length > 0 ||
+              bestBoundsViolation ||
+              bestRoofViolation ||
+              bestVaultViolation ||
+              bestStudBores > 0
+            ) {
               detoured = true
             }
             bestPath = cand
             bestClashes = []
             bestBoundsViolation = false
             bestRoofViolation = false
+            bestVaultViolation = false
             bestStudBores = 0
             bestTieInY = cand[cand.length - 1]![1]
             adoptedWallVent = true
@@ -1659,17 +1695,34 @@ export function routeVentRun(params: {
     buildingBounds && hasCavityScene(cavityContext)
       ? resolveAllowedEnvelope(buildingBounds, from, stackPoint, -0.05)
       : env
-  if (bestClashes.length > 0 || bestBoundsViolation || bestRoofViolation || bestStudBores > 0) {
+  if (
+    bestClashes.length > 0 ||
+    bestBoundsViolation ||
+    bestRoofViolation ||
+    bestVaultViolation ||
+    bestStudBores > 0
+  ) {
     const tryVent = (cand: Vec3[], tieY: number): boolean => {
       const boundsViol =
         exceedsEnvelopeXZ(cand, ventDetourEnv) || exceedsConcaveFootprint(cand, cavityContext, checkFootprint)
       const roofViol = exceedsRoofPlane(cand, pipeRadiusM, maxRoofYAt)
+      const vaultViol =
+        vaultedCeilings.length > 0 && !pathClearOfVaultedCeilings(cand, vaultedCeilings, pipeRadiusM)
       if (boundsViol && !bestBoundsViolation) return false
       if (roofViol && !bestRoofViolation && boundsViol === bestBoundsViolation) return false
+      if (
+        vaultViol &&
+        !bestVaultViolation &&
+        boundsViol === bestBoundsViolation &&
+        roofViol === bestRoofViolation
+      ) {
+        return false
+      }
       const c = detectPlumbingClashes(cand, obstacles, pipeRadiusM)
       if (
         boundsViol === bestBoundsViolation &&
         roofViol === bestRoofViolation &&
+        vaultViol === bestVaultViolation &&
         c.length > bestClashes.length
       ) {
         return false
@@ -1680,9 +1733,15 @@ export function routeVentRun(params: {
         (boundsViol === bestBoundsViolation && bestRoofViolation && !roofViol) ||
         (boundsViol === bestBoundsViolation &&
           roofViol === bestRoofViolation &&
+          bestVaultViolation &&
+          !vaultViol) ||
+        (boundsViol === bestBoundsViolation &&
+          roofViol === bestRoofViolation &&
+          vaultViol === bestVaultViolation &&
           c.length < bestClashes.length) ||
         (boundsViol === bestBoundsViolation &&
           roofViol === bestRoofViolation &&
+          vaultViol === bestVaultViolation &&
           c.length === bestClashes.length &&
           studBores < bestStudBores)
       if (better) {
@@ -1690,11 +1749,18 @@ export function routeVentRun(params: {
         bestClashes = c
         bestBoundsViolation = boundsViol
         bestRoofViolation = roofViol
+        bestVaultViolation = vaultViol
         bestStudBores = studBores
         bestTieInY = tieY
         detoured = true
       }
-      return bestClashes.length === 0 && !bestBoundsViolation && !bestRoofViolation && bestStudBores === 0
+      return (
+        bestClashes.length === 0 &&
+        !bestBoundsViolation &&
+        !bestRoofViolation &&
+        !bestVaultViolation &&
+        bestStudBores === 0
+      )
     }
 
     const edgePad = pipeRadiusM + 0.07
