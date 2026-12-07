@@ -787,12 +787,40 @@ export function planPlumbingAutoPopulate(
     supplyTopology = 'manifold',
     supplyMaterial = 'pex-a',
     dwvMaterial = 'pvc-dwv',
-    foundationType = 'crawlspace',
+    foundationType: explicitFoundationType,
     waterHeaterKind = 'water-heater-tank-electric',
     includeDryerVent = true,
     includeHotRecirc = false,
     bonesMode = 'auto',
   } = options
+
+  // Read canonical lowest-elevation `structural:assembly.foundationSystem` when caller does not override `foundationType`
+  const structuralAssemblies = Object.values(nodes).filter(
+    (n) => n.type === 'structural:assembly' && n.visible !== false,
+  )
+  const asmElevationOf = (n: SceneNodeLike): number => {
+    const pid = typeof n.parentId === 'string' ? n.parentId : null
+    const lvl = pid ? nodes[pid] : undefined
+    if (lvl && typeof lvl.elevation === 'number' && Number.isFinite(lvl.elevation)) return lvl.elevation
+    if (lvl && typeof lvl.level === 'number' && Number.isFinite(lvl.level)) return lvl.level
+    return 0
+  }
+  const structuralAsmForFoundation =
+    structuralAssemblies.sort((a, b) => asmElevationOf(a) - asmElevationOf(b))[0]
+  const asmFoundationSys = typeof structuralAsmForFoundation?.foundationSystem === 'string'
+    ? structuralAsmForFoundation.foundationSystem
+    : undefined
+  const asmFloorSys = typeof structuralAsmForFoundation?.floorSystem === 'string'
+    ? structuralAsmForFoundation.floorSystem
+    : undefined
+  const foundationType: FoundationType =
+    explicitFoundationType ??
+    (asmFoundationSys === 'monolithic-slab' ||
+    ((asmFoundationSys === 'auto' || !asmFoundationSys) && asmFloorSys === 'slab-on-grade')
+      ? 'slab'
+      : asmFoundationSys === 'basement'
+        ? 'basement'
+        : 'crawlspace')
 
   const sceneGasAppliances: Array<{ id: string; name: string; pos: Vec3; btuh: number }> = []
   const sceneGasIds = new Set<string>()
