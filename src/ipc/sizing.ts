@@ -29,6 +29,7 @@ import {
 } from './tables'
 
 export type DrainSizingResult = {
+  ok: boolean
   dfu: number
   recommendedSize: PipeNominalSize
   minSlopeInPerFt: 0.125 | 0.25
@@ -97,6 +98,7 @@ export function sizeDrainBranch(params: {
     IPC_HORIZONTAL_BRANCH_MAX_DFU[IPC_HORIZONTAL_BRANCH_MAX_DFU.length - 1]!
 
   return {
+    ok: dfu <= finalRow.maxBranchDfu,
     dfu: round2(dfu),
     recommendedSize: size,
     minSlopeInPerFt: getMinRequiredDrainSlopeInPerFt(size),
@@ -148,14 +150,16 @@ export function sizeBuildingDrain(params: {
   const finalRow =
     IPC_BUILDING_DRAIN_MAX_DFU.find((r) => r.size === size) ??
     IPC_BUILDING_DRAIN_MAX_DFU[IPC_BUILDING_DRAIN_MAX_DFU.length - 1]!
-  const finalCap =
+  const rawSlopeCap =
     slopeInPerFt <= 0.125
-      ? (finalRow.slopeEighth ?? finalRow.slopeQuarter)
+      ? finalRow.slopeEighth
       : slopeInPerFt >= 0.5
         ? finalRow.slopeHalf
         : finalRow.slopeQuarter
+  const finalCap = rawSlopeCap ?? finalRow.slopeQuarter
 
   return {
+    ok: rawSlopeCap !== null && totalDfu <= rawSlopeCap,
     dfu: round2(totalDfu),
     recommendedSize: size,
     minSlopeInPerFt: getMinRequiredDrainSlopeInPerFt(size),
@@ -171,7 +175,7 @@ export function sizeVentStack(params: {
   totalDfu: number
   isMainStack?: boolean
   developedLengthFt?: number
-}): { recommendedSize: PipeNominalSize; maxDevelopedFt: number; codeRef: string } {
+}): { ok: boolean; recommendedSize: PipeNominalSize; maxDevelopedFt: number; codeRef: string } {
   const { totalDfu, isMainStack = true, developedLengthFt = 0 } = params
   let row = IPC_VENT_SIZING_TABLE[IPC_VENT_SIZING_TABLE.length - 1]!
   for (const entry of IPC_VENT_SIZING_TABLE) {
@@ -191,6 +195,7 @@ export function sizeVentStack(params: {
     IPC_VENT_SIZING_TABLE.find((entry) => comparePipeSizes(entry.minVentIn, minRequiredSize) >= 0) ??
     IPC_VENT_SIZING_TABLE[IPC_VENT_SIZING_TABLE.length - 1]!
   return {
+    ok: totalDfu <= finalRow.maxDfu && developedLengthFt <= finalRow.maxDevelopedFt,
     recommendedSize: finalRow.minVentIn,
     maxDevelopedFt: finalRow.maxDevelopedFt,
     codeRef: isMainStack ? 'IPC 903.1 / Table 906.1' : 'IPC Table 906.1',
@@ -198,7 +203,7 @@ export function sizeVentStack(params: {
 }
 
 /**
- * Check trap-arm developed distance against IPC Table 909.1.
+ * Check trap-arm developed distance against IPC Table 909.1 (exact zero-slack limit).
  */
 export function checkTrapArmDistance(trapSize: PipeNominalSize, distanceFt: number): {
   ok: boolean
@@ -208,7 +213,7 @@ export function checkTrapArmDistance(trapSize: PipeNominalSize, distanceFt: numb
 } {
   const maxAllowedFt = IPC_MAX_TRAP_ARM_FT[trapSize] ?? 6
   return {
-    ok: distanceFt <= maxAllowedFt + 0.05,
+    ok: distanceFt <= maxAllowedFt,
     maxAllowedFt,
     distanceFt: round2(distanceFt),
     codeRef: 'IPC Table 909.1',
